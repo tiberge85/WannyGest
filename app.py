@@ -7725,8 +7725,10 @@ def dashboard_general():
     # ========== ACTIVITÉS RÉCENTES ==========
     data['recent_logs'] = []
     try:
+        # v204 : la PAIE est confidentielle — exclue du tableau de bord général
+        # (visible par de nombreux rôles). Elle reste sur le tableau de bord RH.
         data['recent_logs'] = [dict(r) for r in conn.execute(
-            "SELECT * FROM activity_logs ORDER BY created_at DESC LIMIT 10").fetchall()]
+            "SELECT * FROM activity_logs WHERE COALESCE(action,'') NOT IN ('Paie','Salaire','Bulletin') ORDER BY created_at DESC LIMIT 10").fetchall()]
     except: pass
     
     # ========== GRAPHIQUES MENSUELS ==========
@@ -14252,7 +14254,8 @@ def rh_paie_edit(pid):
             mode_paiement=request.form.get('mode_paiement', 'virement'),
             cnps_employer=f('cnps_employer'), prime_mission=f('prime_mission'))
         user = get_user_by_id(session['user_id'])
-        log_activity(session['user_id'], user['full_name'] if user else '?', 'Paie', f"Bulletin modifié — Net: {net:,.0f} FCFA", request.remote_addr)
+        # v204 : ne plus écrire le montant net dans le journal (confidentiel)
+        log_activity(session['user_id'], user['full_name'] if user else '?', 'Paie', f"Bulletin {p['period']} modifié", request.remote_addr)
         flash(f"Bulletin modifié — Net: {net:,.0f} FCFA", "success")
         return redirect(url_for('rh_paie_view', pid=pid))
     employees = get_all_employees()
@@ -20824,6 +20827,18 @@ def closure_explanation_respond(exp_id):
 
 # v174 : rôles ayant accès à TOUTES les notifications (vue globale)
 _NOTIF_ALL_ROLES = ('admin', 'comptable', 'comptabilite', 'recouvrement', 'agent_recouvreur', 'commercial')
+# v204 : modules CONFIDENTIELS — même en vue globale, ces notifications restent
+# privées à leur destinataire (la paie ne doit JAMAIS apparaître chez les autres,
+# y compris les rôles à vue globale). Le filtre s'applique à tous.
+_NOTIF_PRIVATE_MODULES = ('paie',)
+
+def _notif_private_guard(user_id, user_email):
+    """Clause SQL + params gardant les modules confidentiels privés à leur destinataire."""
+    placeholders = ','.join('?' for _ in _NOTIF_PRIVATE_MODULES)
+    clause = (f"(module IS NULL OR module NOT IN ({placeholders}) "
+              f"OR user_id=? OR employee_id IN (SELECT id FROM employees WHERE email=?))")
+    params = list(_NOTIF_PRIVATE_MODULES) + [user_id, user_email]
+    return clause, params
 def _can_see_all_notifs(user):
     try:
         return bool(user) and (user.get('role') in _NOTIF_ALL_ROLES)
@@ -20847,8 +20862,10 @@ def notifications_page():
     q = (request.args.get('q', '') or '').strip()
 
     if see_all:
-        where_clauses = ["1=1"]
-        params = []
+        # v204 : vue globale, mais les modules confidentiels (paie) restent privés
+        _pg_clause, _pg_params = _notif_private_guard(session['user_id'], user_email)
+        where_clauses = [_pg_clause]
+        params = list(_pg_params)
     else:
         where_clauses = ["(user_id=? OR employee_id IN (SELECT id FROM employees WHERE email=?))"]
         params = [session['user_id'], user_email]
@@ -20883,11 +20900,12 @@ def notifications_page():
     
     # Compteurs temps réel (respectent la vue globale pour les rôles autorisés)
     if see_all:
-        counts = conn.execute("""SELECT
+        _cg_clause, _cg_params = _notif_private_guard(session['user_id'], user_email)
+        counts = conn.execute(f"""SELECT
             COUNT(*) as total,
             SUM(CASE WHEN COALESCE(read,0)=0 THEN 1 ELSE 0 END) as unread,
             SUM(CASE WHEN COALESCE(read,0)=1 THEN 1 ELSE 0 END) as read
-            FROM notifications""").fetchone()
+            FROM notifications WHERE {_cg_clause}""", tuple(_cg_params)).fetchone()
     else:
         counts = conn.execute("""SELECT
             COUNT(*) as total,
@@ -20903,11 +20921,12 @@ def notifications_page():
     module_stats = {}
     try:
         if see_all:
-            rows = conn.execute("""SELECT module, COUNT(*) as nb,
+            _mg_clause, _mg_params = _notif_private_guard(session['user_id'], user_email)
+            rows = conn.execute(f"""SELECT module, COUNT(*) as nb,
                 SUM(CASE WHEN COALESCE(read,0)=0 THEN 1 ELSE 0 END) as nb_unread
                 FROM notifications
-                WHERE module IS NOT NULL AND module != ''
-                GROUP BY module ORDER BY nb DESC""").fetchall()
+                WHERE {_mg_clause} AND module IS NOT NULL AND module != ''
+                GROUP BY module ORDER BY nb DESC""", tuple(_mg_params)).fetchall()
         else:
             rows = conn.execute("""SELECT module, COUNT(*) as nb,
                 SUM(CASE WHEN COALESCE(read,0)=0 THEN 1 ELSE 0 END) as nb_unread
