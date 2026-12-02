@@ -10697,8 +10697,26 @@ def comptabilite_factures_delete_bulk():
 def invoice_new():
     if request.method == 'POST':
         ref = f"FAC-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+        # v207 : lignes d'articles (comme un devis). Le HT est recalculé à partir des lignes.
+        _items = []
+        _i = 1
+        while request.form.get(f'item_{_i}_designation'):
+            _q = int(request.form.get(f'item_{_i}_qty', 1) or 1)
+            _p = float(request.form.get(f'item_{_i}_prix', 0) or 0)
+            _items.append({
+                'num': _i,
+                'designation': request.form.get(f'item_{_i}_designation', ''),
+                'detail': request.form.get(f'item_{_i}_detail', ''),
+                'qty': _q, 'prix': _p, 'remise': 0,
+            })
+            _i += 1
+        import json as _json207
+        items_json = _json207.dumps(_items) if _items else None
         amount = float(request.form.get('amount',0) or 0)
         total_ht = float(request.form.get('total_ht',0) or 0)
+        # si des lignes sont saisies, le HT = somme des lignes (source de vérité)
+        if _items:
+            total_ht = sum(it['qty'] * it['prix'] for it in _items)
         tva_active = 1 if request.form.get('tva_active') in ('1','true','on','yes') else 0
         tva_rate = float(request.form.get('tva_rate', 18) or 18)
         # If TVA active, (re)compute tva amount from HT
@@ -10709,6 +10727,9 @@ def invoice_new():
         total_ttc = float(request.form.get('total_ttc',0) or 0)
         # Fallback: if totals are empty, use amount as the TTC
         if not total_ttc and amount: total_ttc = amount
+        # v207 : TTC toujours cohérent côté serveur = HT + TVA (si non fourni / à 0)
+        if not total_ttc and total_ht:
+            total_ttc = total_ht + tva
         if not total_ht and total_ttc: total_ht = total_ttc - tva
         # Rédacteur
         cur_u = get_user_by_id(session['user_id'])
@@ -10720,7 +10741,9 @@ def invoice_new():
         except: pass
         try: conn.execute("ALTER TABLE invoices ADD COLUMN contact_commercial TEXT")
         except: pass
-        conn.execute("""INSERT INTO invoices (reference, client_name, client_id, amount, objet, 
+        try: conn.execute("ALTER TABLE invoices ADD COLUMN items_json TEXT")
+        except: pass
+        conn.execute("""INSERT INTO invoices (reference, client_name, client_id, amount, objet,
             description, due_date, payment_method, status, total_ht, tva, total_ttc, notes,
             created_by, contact_commercial)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -10735,6 +10758,10 @@ def invoice_new():
             conn.execute("UPDATE invoices SET tva_active=?, tva_rate=?, tva_amount=?, redacteur=?, redacteur_date=? WHERE id=?",
                          (tva_active, tva_rate, tva, redacteur_name, redacteur_dt, inv_id))
         except: pass
+        # v207 : enregistrer les lignes d'articles pour l'affichage et le PDF
+        if items_json:
+            try: conn.execute("UPDATE invoices SET items_json=? WHERE id=?", (items_json, inv_id))
+            except: pass
         # Écriture auto : 411 (clients) DÉBIT / 701 (ventes) CRÉDIT HT — 443 (TVA) CRÉDIT si TVA
         today = datetime.now().strftime('%Y-%m-%d')
         try:
