@@ -20826,7 +20826,10 @@ def closure_explanation_respond(exp_id):
 
 
 # v174 : rôles ayant accès à TOUTES les notifications (vue globale)
-_NOTIF_ALL_ROLES = ('admin', 'comptable', 'comptabilite', 'recouvrement', 'agent_recouvreur', 'commercial')
+# v205 : vue globale réservée à l'ADMIN uniquement (support). Les autres rôles
+# ne voient QUE les notifications qui leur sont réellement adressées — fini le
+# « tout le monde voit tout » (ex. demandes de sortie de caisse chez un commercial).
+_NOTIF_ALL_ROLES = ('admin',)
 # v204 : modules CONFIDENTIELS — même en vue globale, ces notifications restent
 # privées à leur destinataire (la paie ne doit JAMAIS apparaître chez les autres,
 # y compris les rôles à vue globale). Le filtre s'applique à tous.
