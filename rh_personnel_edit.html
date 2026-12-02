@@ -107,6 +107,16 @@
     <div class="form-group"><label>Code fiscal</label><input type="text" name="fiscal_code" value="{{ emp.fiscal_code or '' }}"></div>
     <div class="form-group"><label>Téléphone</label><input type="text" name="tel" value="{{ emp.tel or '' }}"></div>
     <div class="form-group"><label>Email</label><input type="email" name="email" value="{{ emp.email or '' }}"></div>
+    <div class="form-group" style="grid-column:1/-1">
+        <label>🔗 Compte utilisateur lié <span style="font-size:11px;color:#888">(indispensable pour que l'employé voie ses bulletins dans « Mes bulletins »)</span></label>
+        <select name="user_id">
+            <option value="">— Aucun (rattachement automatique par email/matricule/nom) —</option>
+            {% for u in users_link %}
+            <option value="{{ u.id }}" {% if emp.user_id == u.id %}selected{% endif %}>{{ u.full_name }} ({{ u.username }}{% if u.email %} · {{ u.email }}{% endif %}) — {{ u.role }}</option>
+            {% endfor %}
+        </select>
+        <p style="font-size:11px;color:#888;margin:4px 0 0">Si l'employé ne voit pas ses bulletins, choisissez ici son compte de connexion.</p>
+    </div>
 </div>
 </div>
 

@@ -5293,6 +5293,46 @@ try:
 except Exception as _e:
     print(f"[v203-Perms] Erreur : {_e}", flush=True)
 
+# v206 : LIEN EXPLICITE employé ↔ compte utilisateur (fiabilise « Mes bulletins »).
+# Le rapprochement flou (email/matricule/nom) échoue dès que la fiche employé et le
+# compte n'ont aucun champ commun. On stocke donc un lien que la RH peut fixer à la main,
+# et on l'auto-remplit pour les cas évidents (même email, ou matricule = identifiant).
+try:
+    from models import (get_db as _v206db, list_agencies as _v206list,
+                        set_forced_agency as _v206set, clear_forced_agency as _v206clear)
+    try: _ags206 = _v206list() or [{'id': 1}]
+    except Exception: _ags206 = [{'id': 1}]
+    _n206 = 0
+    for _ag in _ags206:
+        try:
+            _v206set(_ag.get('id', 1))
+            _c = _v206db()
+            _cols = [r['name'] for r in _c.execute("PRAGMA table_info(employees)").fetchall()]
+            if 'user_id' not in _cols:
+                _c.execute("ALTER TABLE employees ADD COLUMN user_id INTEGER")
+            # auto-lien 1 : email identique (normalisé)
+            _c.execute("""UPDATE employees SET user_id=(
+                    SELECT u.id FROM users u
+                    WHERE lower(trim(COALESCE(u.email,'')))=lower(trim(COALESCE(employees.email,'')))
+                    LIMIT 1)
+                WHERE COALESCE(user_id,0)=0 AND COALESCE(email,'')<>''""")
+            # auto-lien 2 : matricule = identifiant de connexion
+            _c.execute("""UPDATE employees SET user_id=(
+                    SELECT u.id FROM users u
+                    WHERE lower(trim(COALESCE(u.username,'')))=lower(trim(COALESCE(employees.matricule,'')))
+                    LIMIT 1)
+                WHERE COALESCE(user_id,0)=0 AND COALESCE(matricule,'')<>''""")
+            _c.commit(); _c.close(); _n206 += 1
+        except Exception:
+            pass
+        finally:
+            try: _v206clear()
+            except Exception: pass
+    if _n206:
+        print(f"[v206] Lien employé↔compte prêt sur {_n206} agence(s)", flush=True)
+except Exception as _e:
+    print(f"[v206] Erreur : {_e}", flush=True)
+
 
 def allowed_file(fn):
     return '.' in fn and fn.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
@@ -13105,6 +13145,9 @@ def rh_personnel_edit(eid):
                 fields[key] = request.form.get(key, '')
             fields['salary'] = float(request.form.get('salary', 0) or 0)
             fields['cnps_declared'] = 1 if request.form.get('cnps_declared') else 0
+            # v206 : lien explicite vers un compte utilisateur (pour « Mes bulletins »)
+            _uid_link = (request.form.get('user_id', '') or '').strip()
+            fields['user_id'] = int(_uid_link) if _uid_link.isdigit() else None
             # Convert empty unique fields to None
             for uf in ['matricule', 'email']:
                 if not fields.get(uf): fields[uf] = None
@@ -13137,8 +13180,16 @@ def rh_personnel_edit(eid):
     conn = _gdb()
     attachments = [dict(r) for r in conn.execute(
         "SELECT * FROM employee_attachments WHERE employee_id=? ORDER BY created_at DESC", (eid,)).fetchall()]
+    # v206 : liste des comptes utilisateurs pour le lien explicite
+    try:
+        users_link = [dict(r) for r in conn.execute(
+            "SELECT id, full_name, username, email, role FROM users WHERE COALESCE(is_active,1)=1 "
+            "ORDER BY full_name").fetchall()]
+    except Exception:
+        users_link = []
     conn.close()
-    return render_template('rh_personnel_edit.html', page='personnel', emp=emp, attachments=attachments)
+    return render_template('rh_personnel_edit.html', page='personnel', emp=emp,
+                           attachments=attachments, users_link=users_link)
 
 @app.route('/rh/personnel/delete/<int:eid>')
 @permission_required('fichiers')
@@ -14602,6 +14653,13 @@ def _my_employee_id(conn, user):
     Un rapprochement par nom n'est retenu que s'il désigne UN SEUL employé (jamais de doute)."""
     if not user:
         return None
+    # v206 : lien explicite prioritaire (fixé par la RH ou auto-rattaché)
+    try:
+        _lnk = conn.execute("SELECT id FROM employees WHERE user_id=? LIMIT 1", (user.get('id'),)).fetchone()
+        if _lnk:
+            return _lnk['id']
+    except Exception:
+        pass
     email = _norm_txt(user.get('email', ''))
     uname = _norm_txt(user.get('username', ''))
     full = _norm_txt(user.get('full_name', ''))
@@ -14642,6 +14700,15 @@ def _user_id_for_employee(conn, emp):
     Même logique robuste et sans ambiguïté que _my_employee_id, dans l'autre sens."""
     if not emp:
         return None
+    # v206 : lien explicite prioritaire (fixé par la RH ou auto-rattaché)
+    try:
+        if emp.get('user_id'):
+            _u = conn.execute("SELECT id FROM users WHERE id=? AND COALESCE(is_active,1)=1",
+                              (emp.get('user_id'),)).fetchone()
+            if _u:
+                return _u['id']
+    except Exception:
+        pass
     email = _norm_txt(emp.get('email'))
     matric = _norm_txt(emp.get('matricule'))
     coderh = _norm_txt(emp.get('code_rh'))
@@ -14868,10 +14935,10 @@ def rh_paie_status(pid, status):
             _cn = _gdb()
             _emp = _cn.execute("SELECT * FROM employees WHERE id=?", (p.get('employee_id'),)).fetchone()
             _uid = _user_id_for_employee(_cn, dict(_emp)) if _emp else None
-            _cn.execute("""INSERT INTO notifications (user_id, employee_id, type, title, message, link)
-                VALUES (?,?,?,?,?,?)""",
+            _cn.execute("""INSERT INTO notifications (user_id, employee_id, type, title, message, link, module)
+                VALUES (?,?,?,?,?,?,?)""",
                 (_uid, p.get('employee_id'), 'bulletin', f"🧾 Bulletin de paie — {p['period']}",
-                 f"Votre bulletin de paie {p['period']} est disponible dans « Mes bulletins ».", "/mes-bulletins"))
+                 f"Votre bulletin de paie {p['period']} est disponible dans « Mes bulletins ».", "/mes-bulletins", 'paie'))
             _cn.commit(); _cn.close()
             if not _uid:
                 flash("⚠️ Bulletin publié, mais aucun compte employé n'a pu être relié (email/matricule/nom). "
@@ -14885,20 +14952,20 @@ def rh_paie_status(pid, status):
     if status == 'en_attente_compta':
         compta_users = [dict(r) for r in conn.execute("SELECT id FROM users WHERE role IN ('comptable','admin','dg')").fetchall()]
         for cu in compta_users:
-            conn.execute("""INSERT INTO notifications (user_id, type, title, message, link) VALUES (?,?,?,?,?)""",
+            conn.execute("""INSERT INTO notifications (user_id, type, title, message, link, module) VALUES (?,?,?,?,?,?)""",
                 (cu['id'], 'bulletin', f"📋 Bulletin à valider — {p['employee_name']}",
                  f"Le bulletin de paie {p['period']} de {p['employee_name']} (Net: {p.get('net_salary',0):,.0f} F) est en attente de validation comptable.",
-                 f"/rh/paie/{pid}/view"))
+                 f"/rh/paie/{pid}/view", 'paie'))
         conn.commit(); conn.close()
         log_activity(session['user_id'], uname, 'Paie', f"Bulletin {p['period']} {p['employee_name']} → Compta", request.remote_addr)
     
     elif status == 'valide_compta':
         rh_users = [dict(r) for r in conn.execute("SELECT id FROM users WHERE role IN ('rh','admin','dg')").fetchall()]
         for ru in rh_users:
-            conn.execute("""INSERT INTO notifications (user_id, type, title, message, link) VALUES (?,?,?,?,?)""",
+            conn.execute("""INSERT INTO notifications (user_id, type, title, message, link, module) VALUES (?,?,?,?,?,?)""",
                 (ru['id'], 'bulletin', f"✅ Bulletin validé — {p['employee_name']}",
                  f"Le bulletin {p['period']} de {p['employee_name']} a été validé par la comptabilité. Prêt à envoyer.",
-                 f"/rh/paie/{pid}/view"))
+                 f"/rh/paie/{pid}/view", 'paie'))
         conn.commit(); conn.close()
         log_activity(session['user_id'], uname, 'Paie', f"Bulletin {p['period']} {p['employee_name']} validé compta", request.remote_addr)
     else:
@@ -14923,10 +14990,10 @@ def rh_paie_bulk_compta():
         # Notify comptables
         compta_users = [dict(r) for r in conn.execute("SELECT id FROM users WHERE role IN ('comptable','admin','dg')").fetchall()]
         for cu in compta_users:
-            conn.execute("INSERT INTO notifications (user_id, type, title, message, link) VALUES (?,?,?,?,?)",
-                (cu['id'], 'bulletin', f"📋 {count} bulletin(s) à valider", 
+            conn.execute("INSERT INTO notifications (user_id, type, title, message, link, module) VALUES (?,?,?,?,?,?)",
+                (cu['id'], 'bulletin', f"📋 {count} bulletin(s) à valider",
                  f"{count} bulletin(s) de paie en attente de validation comptable.",
-                 '/comptabilite/validation-paie'))
+                 '/comptabilite/validation-paie', 'paie'))
         conn.commit(); conn.close()
         user = get_user_by_id(session['user_id'])
         log_activity(session['user_id'], user['full_name'] if user else '?', 'Paie', 
@@ -15108,10 +15175,10 @@ def compta_validate_one(pid):
     _solde = (float(p.get('montant_paye') or 0) + net) >= float(p['net_salary'] or 0) - 0.01
     _statut_lbl = "payé intégralement" if _solde else "payé partiellement"
     for ru in conn.execute("SELECT id FROM users WHERE role IN ('rh','admin','dg')").fetchall():
-        conn.execute("INSERT INTO notifications (user_id, type, title, message, link) VALUES (?,?,?,?,?)",
+        conn.execute("INSERT INTO notifications (user_id, type, title, message, link, module) VALUES (?,?,?,?,?,?)",
             (ru['id'], 'bulletin', "✅ Bulletin " + ('validé' if _solde else 'payé partiellement'),
              f"La comptabilité a {_statut_lbl} le bulletin de {p.get('employee_name','?')} ({net:,.0f} F) via {src['src_label']}.",
-             '/rh/paie'))
+             '/rh/paie', 'paie'))
     conn.commit(); conn.close()
     log_activity(session['user_id'], user['full_name'] if user else '?', 'Paie',
                 f"Bulletin {p.get('period','')} {p.get('employee_name','?')} — {net:,.0f} F ({_statut_lbl}) via {src['src_label']}", request.remote_addr)
@@ -15153,10 +15220,10 @@ def compta_bulk_validate():
     if count:
         rh_users = [dict(r) for r in conn.execute("SELECT id FROM users WHERE role IN ('rh','admin','dg')").fetchall()]
         for ru in rh_users:
-            conn.execute("INSERT INTO notifications (user_id, type, title, message, link) VALUES (?,?,?,?,?)",
+            conn.execute("INSERT INTO notifications (user_id, type, title, message, link, module) VALUES (?,?,?,?,?,?)",
                 (ru['id'], 'bulletin', f"✅ {count} bulletin(s) validé(s)",
                  f"La comptabilité a validé {count} bulletin(s) ({total_paid:,.0f} F) via {src_label}. Prêts à envoyer aux employés.",
-                 '/rh/paie'))
+                 '/rh/paie', 'paie'))
         conn.commit(); conn.close()
         log_activity(session['user_id'], user['full_name'] if user else '?', 'Paie',
                     f"{count} bulletins validés via {src_label} — {total_paid:,.0f} F", request.remote_addr)
@@ -15268,12 +15335,12 @@ Service des Ressources Humaines"""
                 conn_n = _gdb()
                 emp_row = conn_n.execute("SELECT * FROM employees WHERE id=?", (p.get('employee_id'),)).fetchone()
                 user_id_notif = _user_id_for_employee(conn_n, dict(emp_row)) if emp_row else None
-                conn_n.execute("""INSERT INTO notifications (user_id, employee_id, type, title, message, link)
-                    VALUES (?,?,?,?,?,?)""",
+                conn_n.execute("""INSERT INTO notifications (user_id, employee_id, type, title, message, link, module)
+                    VALUES (?,?,?,?,?,?,?)""",
                     (user_id_notif, p.get('employee_id'), 'bulletin',
                      f"🧾 Bulletin de paie — {p['period']}",
                      f"Votre bulletin de paie {p['period']} est disponible dans « Mes bulletins ». Net à payer : {p.get('net_salary',0):,.0f} FCFA",
-                     "/mes-bulletins"))
+                     "/mes-bulletins", 'paie'))
                 conn_n.commit(); conn_n.close()
                 if not user_id_notif:
                     flash("⚠️ Bulletin envoyé et publié, mais aucun compte employé n'a pu être relié "
@@ -15480,12 +15547,12 @@ def rh_paie_sign(pid):
             # Notify RH
             rh_users = [dict(r) for r in conn.execute("SELECT id FROM users WHERE role IN ('rh','admin','dg')").fetchall()]
             for ru in rh_users:
-                conn.execute("""INSERT INTO notifications (user_id, employee_id, type, title, message, link)
-                    VALUES (?,?,?,?,?,?)""",
+                conn.execute("""INSERT INTO notifications (user_id, employee_id, type, title, message, link, module)
+                    VALUES (?,?,?,?,?,?,?)""",
                     (ru['id'], p.get('employee_id'), 'signature',
                      f"Bulletin signé — {p['employee_name']}",
                      f"Le bulletin {p['period']} de {p['employee_name']} a été signé numériquement.",
-                     f"/rh/paie/{pid}/view"))
+                     f"/rh/paie/{pid}/view", 'paie'))
             conn.commit(); conn.close()
             log_activity(session['user_id'], user['full_name'] if user else '?', 'Signature', 
                         f"Bulletin {p['period']} signé par {p['employee_name']}", request.remote_addr)
