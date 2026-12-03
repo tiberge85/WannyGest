@@ -993,8 +993,8 @@
             <a href="/gestion-taches/classement" style="padding:5px 12px;background:linear-gradient(135deg,#B8860B,#DAA520);color:#1a1a2e;border-radius:8px;font-size:10px;font-weight:700;text-decoration:none;white-space:nowrap">Voir le classement →</a>
         </div>
         {% endif %}
-        {% if 'dashboard_general' in permissions %}
-        <!-- Ticker appels d'offres — toujours visible -->
+        {% if 'dashboard_general' in permissions or 'admin' in permissions or 'section_crm' in permissions or user_role in ('commercial','responsable_commercial') %}
+        <!-- Ticker appels d'offres — visible tableau de bord général + commerciaux (appels d'offres = sujet commercial) -->
         <div style="background:linear-gradient(135deg,#0d1b2a,#1b2838);border-radius:10px;padding:6px 14px;margin-bottom:14px;overflow:hidden">
             <div style="display:flex;align-items:center;gap:8px">
                 <span style="font-size:12px;flex-shrink:0">📡</span>
