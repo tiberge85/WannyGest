@@ -3535,7 +3535,10 @@ function filterRecent() {
 
 <div class="card"><div class="card-body" style="padding:0">
 {% if suppliers %}
-<table>
+<div style="padding:10px;display:flex;justify-content:flex-end">
+    <input type="text" id="searchFournList" onkeyup="filterTable('searchFournList','fournListTable')" placeholder="🔍 Rechercher un fournisseur (nom, ville, contact, tél...)" style="padding:7px 12px;border:1.5px solid #ddd;border-radius:8px;font-size:12px;width:320px;max-width:100%">
+</div>
+<table id="fournListTable">
 <thead><tr><th>Fournisseur</th><th>Téléphone</th><th>Email</th><th>Ville</th><th>Contact</th><th>Statut</th><th>Actions</th></tr></thead>
 <tbody>
 {% for s in suppliers %}
