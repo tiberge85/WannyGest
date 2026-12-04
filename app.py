@@ -37542,7 +37542,7 @@ def caisse_sortie():
     except Exception:
         _cl_entree = []
     try:
-        _pj_entree = [dict(r) for r in _gdb().execute("SELECT id, reference, title FROM wf_projects ORDER BY created_at DESC").fetchall()]
+        _pj_entree = [dict(r) for r in _gdb().execute("SELECT id, reference, title, client_id, client_name FROM wf_projects ORDER BY created_at DESC").fetchall()]
     except Exception:
         _pj_entree = []
     return render_template('caisse_sortie.html', page='caisse_sortie',
