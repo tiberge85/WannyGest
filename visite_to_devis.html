@@ -23,15 +23,18 @@
 </div>
 
 <form method="post">
-    <!-- Infos visite -->
+    <!-- Infos visite (modifiables) -->
     <div class="card-vis">
-        <h3>📍 Informations de la visite</h3>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:12px">
-            <div><strong>Client :</strong> {{ visit.client_name }}</div>
-            <div><strong>Site :</strong> {{ visit.site_name or '-' }}</div>
-            <div><strong>Contact :</strong> {{ visit.contact_name or '-' }}</div>
-            <div><strong>Tél :</strong> {{ visit.contact_tel or '-' }}</div>
+        <h3>📍 Informations du proforma <span style="font-size:11px;color:#888;font-weight:400">— modifiables</span></h3>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+            <div class="form-group" style="margin:0"><label style="font-size:11px;color:#888">Nom du client *</label>
+                <input type="text" name="client_name" value="{{ visit.client_name or '' }}" required style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:6px"></div>
+            <div class="form-group" style="margin:0"><label style="font-size:11px;color:#888">Code client</label>
+                <input type="text" name="client_code" value="{{ visit.client_code or '' }}" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:6px"></div>
         </div>
+        <div class="form-group" style="margin:10px 0 0"><label style="font-size:11px;color:#888">Objet du proforma *</label>
+            <input type="text" name="objet" required value="Suite à la visite du {{ visit.visit_date or '' }} chez {{ visit.client_name or '' }}" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:6px"></div>
+        <input type="hidden" name="client_id" value="{{ visit.client_id or '' }}">
         {% if visit.needs %}<div style="margin-top:10px;padding:8px;background:#f0f7f6;border-radius:6px;font-size:11px"><strong>Besoins :</strong> {{ visit.needs }}</div>{% endif %}
         {% if visit.observations %}<div style="margin-top:6px;padding:8px;background:#fff8e1;border-radius:6px;font-size:11px"><strong>Observations :</strong> {{ visit.observations }}</div>{% endif %}
     </div>

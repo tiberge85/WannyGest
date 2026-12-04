@@ -8577,15 +8577,26 @@ def client_profile(cid):
     except Exception:
         try: data['contrats'] = [dict(r) for r in conn.execute("SELECT * FROM contracts WHERE client_id=? ORDER BY created_at DESC", (cid,)).fetchall()]
         except Exception: data['contrats'] = []
-    # Visites
-    try: data['visites'] = [dict(r) for r in conn.execute("SELECT * FROM visits WHERE client_id=? ORDER BY created_at DESC", (cid,)).fetchall()]
-    except: data['visites'] = []
+    # Visites (v212 : rattachement tolérant — par client_id OU par nom, comme les devis,
+    # pour que les rapports de visite apparaissent toujours dans le dossier, bien datés)
+    try: data['visites'] = [dict(r) for r in conn.execute(
+        "SELECT * FROM visits WHERE client_id=? OR (COALESCE(client_id,0)=0 AND LOWER(TRIM(client_name))=LOWER(TRIM(?))) "
+        "ORDER BY COALESCE(visit_date,'') DESC, created_at DESC", (cid, _cname)).fetchall()]
+    except:
+        try: data['visites'] = [dict(r) for r in conn.execute("SELECT * FROM visits WHERE client_id=? ORDER BY created_at DESC", (cid,)).fetchall()]
+        except: data['visites'] = []
     # Tickets
     try: data['tickets'] = [dict(r) for r in conn.execute("SELECT * FROM tickets WHERE client_id=? ORDER BY created_at DESC", (cid,)).fetchall()]
     except: data['tickets'] = []
-    # Projets
-    try: data['projets'] = [dict(r) for r in conn.execute("SELECT * FROM projects WHERE client_id=? ORDER BY created_at DESC", (cid,)).fetchall()]
-    except: data['projets'] = []
+    # Projets (v212 : la vraie table est wf_projects — Roadmap/Gestion de projets.
+    # L'ancienne table `projects` était vide. Rattachement tolérant par client_id OU nom.)
+    try:
+        data['projets'] = [dict(r) for r in conn.execute(
+            "SELECT * FROM wf_projects WHERE client_id=? OR (COALESCE(client_id,0)=0 AND LOWER(TRIM(client_name))=LOWER(TRIM(?))) "
+            "ORDER BY created_at DESC", (cid, _cname)).fetchall()]
+    except Exception:
+        try: data['projets'] = [dict(r) for r in conn.execute("SELECT * FROM projects WHERE client_id=? ORDER BY created_at DESC", (cid,)).fetchall()]
+        except: data['projets'] = []
     # Attachments
     try: data['attachments'] = [dict(r) for r in conn.execute("SELECT * FROM client_attachments WHERE client_id=? ORDER BY created_at DESC", (cid,)).fetchall()]
     except: data['attachments'] = []
@@ -11896,17 +11907,22 @@ def visite_convert_to_devis(vid):
         tva_amount = round((total_ht + main_oeuvre - remise_glob) * tva_rate / 100, 0) if tva_active else 0
         total_ttc = total_ht + main_oeuvre + petites_fourn - remise_glob + tva_amount
 
-        client_id = visit.get('client_id')
+        # v213 : objet + client MODIFIABLES au moment de la transformation
+        _cid_raw = (request.form.get('client_id', '') or '').strip()
+        client_id = int(_cid_raw) if _cid_raw.isdigit() else visit.get('client_id')
+        _client_name = (request.form.get('client_name', '') or '').strip() or visit.get('client_name', '')
+        _client_code = (request.form.get('client_code', '') or '').strip() or (visit.get('client_code', '') or '')
         cur_u = get_user_by_id(session['user_id'])
         redacteur_name = (cur_u['full_name'] if cur_u else '') or 'Utilisateur'
 
         # v160 : appel create_devis avec la BONNE signature positionnelle (corrige
         # "table devis has no column named date") ; même schéma que /devis/new.
-        objet = f"Suite à la visite du {visit.get('visit_date','')} chez {visit.get('client_name','')}"
+        objet = (request.form.get('objet', '') or '').strip() or \
+                f"Suite à la visite du {visit.get('visit_date','')} chez {_client_name}"
         try:
             did, ref = create_devis(
-                client_id, visit.get('client_name', ''),
-                visit.get('client_code', '') or '', redacteur_name,
+                client_id, _client_name,
+                _client_code, redacteur_name,
                 objet, json.dumps(items), total_ht, petites_fourn, total_ttc,
                 main_oeuvre, remise_glob, '', session['user_id'], 'proforma'
             )

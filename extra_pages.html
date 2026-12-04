@@ -452,11 +452,18 @@ new Chart(document.getElementById('cTres'),{type:'doughnut',data:{labels:['Recet
 </div></div>
 
 {% elif tab == 'visites' %}
-<div class="card"><div class="card-header"><h3>📋 Rapports de visite technique</h3></div><div class="card-body" style="padding:0">
+<div class="card"><div class="card-header"><h3>📋 Rapports de visite technique ({{ visites|length }})</h3></div><div class="card-body" style="padding:0">
 {% if visites %}
-<div class="table-wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Technicien</th><th>Statut</th><th>Notes</th></tr></thead>
-<tbody>{% for v in visites %}<tr><td>{{ v.date or v.created_at[:10] }}</td><td>{{ v.visit_type or '-' }}</td><td>{{ v.technician or '-' }}</td>
-<td><span class="badge-status {{ v.status or '' }}">{{ v.status or '-' }}</span></td><td style="font-size:11px">{{ (v.notes or '-')[:50] }}</td></tr>{% endfor %}</tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>N°</th><th>Date visite</th><th>Besoins</th><th>Statut</th><th>Actions</th></tr></thead>
+<tbody>{% for v in visites %}<tr>
+<td><strong>#{{ v.id }}</strong></td>
+<td>{{ v.visit_date or (v.created_at[:10] if v.created_at else '-') }}</td>
+<td style="font-size:12px">{{ (v.needs or v.observations or '-')[:60] }}</td>
+<td><span class="badge-status {{ v.status or v.statut or '' }}">{{ v.status or v.statut or 'enregistré' }}</span></td>
+<td style="white-space:nowrap">
+    <a href="/visites/{{ v.id }}" class="btn btn-sm btn-outline" style="font-size:9px" title="Voir le rapport">👁️ Voir</a>
+    <a href="/visites/{{ v.id }}/convert-to-devis" class="btn btn-sm" style="font-size:9px;background:#e8672a;color:#fff" title="Créer un proforma">🚀 Proforma</a>
+</td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p style="text-align:center;color:#999;padding:20px">Aucune visite</p>{% endif %}
 </div></div>
 
@@ -527,11 +534,18 @@ new Chart(document.getElementById('cTres'),{type:'doughnut',data:{labels:['Recet
 </div></div>
 
 {% elif tab == 'projets' %}
-<div class="card"><div class="card-header"><h3>📁 Projets</h3></div><div class="card-body" style="padding:0">
+<div class="card"><div class="card-header"><h3>📁 Projets ({{ projets|length }})</h3></div><div class="card-body" style="padding:0">
 {% if projets %}
-<div class="table-wrap"><table><thead><tr><th>Nom</th><th>Statut</th><th>Début</th><th>Fin</th></tr></thead>
-<tbody>{% for p in projets %}<tr><td><strong>{{ p.name }}</strong></td><td><span class="badge-status {{ p.status }}">{{ p.status }}</span></td>
-<td>{{ p.start_date or '-' }}</td><td>{{ p.end_date or '-' }}</td></tr>{% endfor %}</tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Réf</th><th>Projet</th><th>Montant</th><th>Avancement</th><th>Statut</th><th>Début</th><th>Actions</th></tr></thead>
+<tbody>{% for p in projets %}<tr>
+<td><strong>{{ p.reference or ('#' ~ p.id) }}</strong>{% if p.devis_reference %}<br><span style="font-size:9px;color:#888">devis {{ p.devis_reference }}</span>{% endif %}</td>
+<td style="font-size:12px">{{ p.title or p.name or '-' }}</td>
+<td style="text-align:right;font-weight:700">{{ '{:,.0f}'.format(p.total_amount or 0) }} F</td>
+<td>{% if p.progress_pct is not none %}{{ p.progress_pct }} %{% else %}-{% endif %}</td>
+<td><span class="badge-status {{ p.status }}">{{ p.status or '-' }}</span></td>
+<td style="font-size:11px">{{ p.start_date or (p.created_at[:10] if p.created_at else '-') }}</td>
+<td><a href="/projects/{{ p.id }}" class="btn btn-sm btn-outline" style="font-size:9px" title="Voir le projet">👁️</a></td>
+</tr>{% endfor %}</tbody></table></div>
 {% else %}<p style="text-align:center;color:#999;padding:20px">Aucun projet</p>{% endif %}
 </div></div>
 
