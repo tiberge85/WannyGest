@@ -497,9 +497,9 @@ new Chart(document.getElementById('cTres'),{type:'doughnut',data:{labels:['Recet
 <tbody>{% for e in encaissements %}<tr>
 <td style="font-size:11px">{{ e.date or '-' }}</td>
 <td style="font-size:11px;font-family:monospace">{{ e.reference or '-' }}</td>
-<td style="font-size:12px">{{ e.source or '-' }}{% if e.description %}<br><span style="font-size:10px;color:#888">{{ e.description }}</span>{% endif %}</td>
+<td style="font-size:12px">{{ e.source or '-' }}{% if e.description %}<br><span style="font-size:10px;color:#888">{{ e.description }}</span>{% endif %}{% if e.project_reference %}<br><span style="font-size:9px;background:#e3f2fd;color:#1565c0;padding:1px 6px;border-radius:8px">📁 {{ e.project_reference }}</span>{% endif %}</td>
 <td style="text-align:right;font-weight:700;color:#2e7d32">{{ '{:,.0f}'.format(e.montant or 0) }} F</td>
-<td style="font-size:11px">{{ e.payment_method or '-' }}</td>
+<td style="font-size:11px">{{ e.payment_method or '-' }}{% if e.mm_frais == 'avec' %}<br><span style="font-size:9px;color:#2e7d32">✅ frais inclus{% if e.mm_frais_montant %} ({{ '{:,.0f}'.format(e.mm_frais_montant) }} F){% endif %}</span>{% elif e.mm_frais == 'sans' %}<br><span style="font-size:9px;color:#c53030">❌ frais à notre charge{% if e.mm_frais_montant %} ({{ '{:,.0f}'.format(e.mm_frais_montant) }} F){% endif %}</span>{% endif %}</td>
 <td style="font-size:11px">{{ e.caisse_nom or '-' }}</td>
 </tr>{% endfor %}</tbody></table></div>
 {% else %}<p style="text-align:center;color:#999;padding:20px">Aucune entrée d'argent enregistrée pour ce client</p>{% endif %}

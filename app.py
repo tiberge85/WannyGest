@@ -11263,19 +11263,37 @@ def caisse_entree_add():
         flash("⚠️ Choisissez la caisse à créditer — sans caisse, l'entrée n'apparaît ni dans le solde ni dans l'historique.", "error")
         return redirect('/caisse-sortie?tab=entrees')
 
-    # v224 : rattachement client (colonnes idempotentes)
+    # v224/v225 : rattachement client + projet + frais mobile money (colonnes idempotentes)
     try:
         _cec = [r['name'] for r in conn.execute("PRAGMA table_info(caisse_entrees)").fetchall()]
-        if 'client_id' not in _cec: conn.execute("ALTER TABLE caisse_entrees ADD COLUMN client_id INTEGER")
-        if 'client_name' not in _cec: conn.execute("ALTER TABLE caisse_entrees ADD COLUMN client_name TEXT")
+        for _c, _t in (('client_id','INTEGER'),('client_name','TEXT'),
+                       ('project_id','INTEGER'),('project_reference','TEXT'),
+                       ('mm_frais','TEXT'),('mm_frais_montant','REAL')):
+            if _c not in _cec: conn.execute(f"ALTER TABLE caisse_entrees ADD COLUMN {_c} {_t}")
     except Exception: pass
     _ce_cid_raw = (request.form.get('client_id', '') or '').strip()
     _ce_cid = int(_ce_cid_raw) if _ce_cid_raw.isdigit() else None
     _ce_cname = (request.form.get('client_name', '') or '').strip()
+    # v225 : projet rattaché
+    _ce_pid_raw = (request.form.get('project_id', '') or '').strip()
+    _ce_pid = int(_ce_pid_raw) if _ce_pid_raw.isdigit() else None
+    _ce_pref = None
+    if _ce_pid:
+        try:
+            _pr = conn.execute("SELECT reference, title FROM wf_projects WHERE id=?", (_ce_pid,)).fetchone()
+            if _pr: _ce_pref = _pr['reference'] or _pr['title'] or ('#'+str(_ce_pid))
+            else: _ce_pid = None
+        except Exception: _ce_pid = None
+    # v225 : frais mobile money (le client a-t-il inclus les frais ?)
+    _mm_frais = (request.form.get('mm_frais', '') or '').strip()  # 'avec' | 'sans' | ''
+    if _mm_frais not in ('avec', 'sans'): _mm_frais = ''
+    try: _mm_montant = float(request.form.get('mm_frais_montant', 0) or 0)
+    except Exception: _mm_montant = 0
     try:
-        conn.execute("""INSERT INTO caisse_entrees (reference, date, source, montant, description, payment_method, caisse_id, client_id, client_name, created_by)
-            VALUES (?,?,?,?,?,?,?,?,?,?)""",
-            (ref, date_op, source, montant, description, pay_method, caisse_id, _ce_cid, _ce_cname or None, session['user_id']))
+        conn.execute("""INSERT INTO caisse_entrees (reference, date, source, montant, description, payment_method, caisse_id, client_id, client_name, project_id, project_reference, mm_frais, mm_frais_montant, created_by)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (ref, date_op, source, montant, description, pay_method, caisse_id, _ce_cid, _ce_cname or None,
+             _ce_pid, _ce_pref, _mm_frais or None, _mm_montant, session['user_id']))
     except Exception:
         # Fallback if caisse_id column not yet added
         conn.execute("""INSERT INTO caisse_entrees (reference, date, source, montant, description, payment_method, created_by)
@@ -37518,12 +37536,17 @@ def caisse_sortie():
     _pf_from, _pf_to = _period_bounds()
     sorties_dict = _apply_period(sorties_dict, _pf_from, _pf_to)
     entrees = _apply_period(entrees, _pf_from, _pf_to)
-    # v224 : liste clients pour rattacher une entrée d'argent à un client
+    # v224 : liste clients + v225 : projets pour rattacher une entrée d'argent
     try:
         _cl_entree = [dict(r) for r in _gdb().execute("SELECT id, name FROM clients ORDER BY name").fetchall()]
     except Exception:
         _cl_entree = []
+    try:
+        _pj_entree = [dict(r) for r in _gdb().execute("SELECT id, reference, title FROM wf_projects ORDER BY created_at DESC").fetchall()]
+    except Exception:
+        _pj_entree = []
     return render_template('caisse_sortie.html', page='caisse_sortie',
+        projets_entree=_pj_entree,
         sorties=sorties_dict, stats=stats, month=month,
         tab=tab, entrees=entrees, total_entrees=total_entrees, caisses=caisses,
         voit_tout=voit_tout, solde_caisse_fonct=solde_caisse_fonct,
