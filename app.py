@@ -38961,11 +38961,26 @@ def fournisseur_detail(sid):
         flash("Fournisseur introuvable", "error")
         conn.close(); return redirect(url_for('fournisseurs_list'))
     supplier = dict(supplier)
-    
+    # v220 : colonnes de rattachement au projet sur les achats fournisseur
+    try:
+        _spc = [r['name'] for r in conn.execute("PRAGMA table_info(supplier_purchases)").fetchall()]
+        if 'project_id' not in _spc: conn.execute("ALTER TABLE supplier_purchases ADD COLUMN project_id INTEGER")
+        if 'project_reference' not in _spc: conn.execute("ALTER TABLE supplier_purchases ADD COLUMN project_reference TEXT")
+        conn.commit()
+    except Exception: pass
+
     user = get_user_by_id(session['user_id'])
     perms = get_role_permissions(user['role']) if user else []
     can_edit = ('fournisseurs_edit' in perms or 'admin' in perms)
     _recompute_after = None
+
+    def _proj_ref(pid):
+        if not pid: return (None, None)
+        try:
+            r = conn.execute("SELECT id, reference, title FROM wf_projects WHERE id=?", (pid,)).fetchone()
+            if r: return (r['id'], r['reference'] or r['title'] or ('#'+str(r['id'])))
+        except Exception: pass
+        return (None, None)
 
     if request.method == 'POST' and can_edit:
         action = request.form.get('action', '')
@@ -38987,9 +39002,11 @@ def fournisseur_detail(sid):
         elif action == 'add_purchase':
             try:
                 _ctr = int(request.form.get('contract_id', 0) or 0) or None
+                _pid = int(request.form.get('project_id', 0) or 0) or None
+                _pid, _pref = _proj_ref(_pid)
                 conn.execute("""INSERT INTO supplier_purchases
-                    (supplier_id, description, categorie, montant_total, date, date_echeance, departement, notes, contract_id, created_by)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (supplier_id, description, categorie, montant_total, date, date_echeance, departement, notes, contract_id, project_id, project_reference, created_by)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (sid,
                      request.form.get('description','').strip(),
                      request.form.get('categorie','').strip(),
@@ -38998,7 +39015,7 @@ def fournisseur_detail(sid):
                      request.form.get('date_echeance','').strip(),
                      request.form.get('departement','').strip(),
                      request.form.get('notes','').strip(),
-                     _ctr, session.get('user_id')))
+                     _ctr, _pid, _pref, session.get('user_id')))
                 conn.commit()
                 if _ctr: _recompute_after = _ctr
                 flash("✅ Achat ajouté", "success")
@@ -39024,11 +39041,18 @@ def fournisseur_detail(sid):
     except: pass
     
     summary = get_supplier_summary(sid)
+    # v220 : liste des projets (Roadmap) pour rattacher un achat
+    try:
+        sup_projects = [dict(r) for r in conn.execute(
+            "SELECT id, reference, title, status FROM wf_projects ORDER BY created_at DESC").fetchall()]
+    except Exception:
+        sup_projects = []
     conn.close()
     if _recompute_after: _recompute_contract_consumed(_recompute_after)
     return render_template('extra_pages.html', page='fournisseur_detail',
                           supplier=supplier, purchases=purchases,
                           summary=summary, can_edit=can_edit, sup_contracts=sup_contracts,
+                          sup_projects=sup_projects,
                           today_str=datetime.now().strftime('%Y-%m-%d'))
 
 
@@ -39045,10 +39069,24 @@ def purchase_edit(pid):
     sid = p['supplier_id']; old_ctr = p['contract_id']
     _touched = set()
     try:
+        # v220 : colonnes projet (idempotent)
+        try:
+            _spc = [r['name'] for r in conn.execute("PRAGMA table_info(supplier_purchases)").fetchall()]
+            if 'project_id' not in _spc: conn.execute("ALTER TABLE supplier_purchases ADD COLUMN project_id INTEGER")
+            if 'project_reference' not in _spc: conn.execute("ALTER TABLE supplier_purchases ADD COLUMN project_reference TEXT")
+        except Exception: pass
         new_ctr = int(request.form.get('contract_id', 0) or 0) or None
+        _npid = int(request.form.get('project_id', 0) or 0) or None
+        _npref = None
+        if _npid:
+            try:
+                _pr = conn.execute("SELECT reference, title FROM wf_projects WHERE id=?", (_npid,)).fetchone()
+                if _pr: _npref = _pr['reference'] or _pr['title'] or ('#'+str(_npid))
+                else: _npid = None
+            except Exception: _npid = None
         conn.execute("""UPDATE supplier_purchases SET
             description=?, categorie=?, montant_total=?, date=?, date_echeance=?,
-            departement=?, notes=?, contract_id=? WHERE id=?""",
+            departement=?, notes=?, contract_id=?, project_id=?, project_reference=? WHERE id=?""",
             (request.form.get('description','').strip(),
              request.form.get('categorie','').strip(),
              float(request.form.get('montant_total','0') or 0),
@@ -39056,7 +39094,7 @@ def purchase_edit(pid):
              request.form.get('date_echeance','').strip() or None,
              request.form.get('departement','').strip(),
              request.form.get('notes','').strip(),
-             new_ctr, pid))
+             new_ctr, _npid, _npref, pid))
         conn.commit()
         if old_ctr: _touched.add(old_ctr)
         if new_ctr: _touched.add(new_ctr)
@@ -43979,11 +44017,20 @@ def mg_paiements():
             p['paye'] = 0; p['reste'] = p['montant_total'] or 0
     purchases = [p for p in purchases if (p['reste'] or 0) > 0]
     total_paye = sum((pm.get('montant') or 0) for pm in paiements)
+    # v220 : projets (Roadmap) pour rattacher un achat
+    try:
+        _cjp = _gdb()
+        projets_list = [dict(r) for r in _cjp.execute(
+            "SELECT id, reference, title FROM wf_projects ORDER BY created_at DESC").fetchall()]
+        _cjp.close()
+    except Exception:
+        projets_list = []
     return render_template('mg_paiements.html', paiements=paiements, suppliers=suppliers,
                           solde_caisse_fourn=solde_caisse_fourn, solde_banque_fourn=solde_banque_fourn,
                           solde_total_fourn=solde_caisse_fourn + solde_banque_fourn,
                           caisses_fourn=caisses_fourn, banques_fourn=banques_fourn,
                           purchases=purchases, total_paye=total_paye, nb=len(paiements),
+                          projets_list=projets_list,
                           today_str=datetime.now().strftime('%Y-%m-%d'))
 
 @app.route('/mg/paiements/supplier-add', methods=['POST'])
@@ -44038,12 +44085,26 @@ def mg_paiements_achat_add():
         flash("⚠️ Fournisseur, description et montant requis.", "error")
         return redirect('/mg/paiements')
     conn = _gdb()
+    # v220 : rattachement au projet
+    try:
+        _spc = [r['name'] for r in conn.execute("PRAGMA table_info(supplier_purchases)").fetchall()]
+        if 'project_id' not in _spc: conn.execute("ALTER TABLE supplier_purchases ADD COLUMN project_id INTEGER")
+        if 'project_reference' not in _spc: conn.execute("ALTER TABLE supplier_purchases ADD COLUMN project_reference TEXT")
+    except Exception: pass
+    _pid = int(request.form.get('project_id', 0) or 0) or None
+    _pref = None
+    if _pid:
+        try:
+            _pr = conn.execute("SELECT reference, title FROM wf_projects WHERE id=?", (_pid,)).fetchone()
+            if _pr: _pref = _pr['reference'] or _pr['title'] or ('#'+str(_pid))
+            else: _pid = None
+        except Exception: _pid = None
     conn.execute("""INSERT INTO supplier_purchases
-        (supplier_id, description, categorie, montant_total, date, date_echeance, created_by)
-        VALUES (?,?,?,?,?,?,?)""",
+        (supplier_id, description, categorie, montant_total, date, date_echeance, project_id, project_reference, created_by)
+        VALUES (?,?,?,?,?,?,?,?,?)""",
         (sid, desc, request.form.get('categorie', '').strip(), montant,
          request.form.get('date', datetime.now().strftime('%Y-%m-%d')),
-         request.form.get('date_echeance', '').strip() or None, session.get('user_id')))
+         request.form.get('date_echeance', '').strip() or None, _pid, _pref, session.get('user_id')))
     conn.commit(); conn.close()
     user = get_user_by_id(session['user_id'])
     log_activity(session['user_id'], user['full_name'] if user else '?', 'Fournisseur',

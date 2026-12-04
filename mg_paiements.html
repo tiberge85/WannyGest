@@ -47,6 +47,9 @@
         <input type="date" name="date" value="{{ today_str if today_str else '' }}" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:6px"></div>
     <div><label style="font-size:11px;color:#888;display:block">Échéance</label>
         <input type="date" name="date_echeance" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:6px"></div>
+    <div><label style="font-size:11px;color:#888;display:block">📁 Projet (optionnel)</label>
+        <select name="project_id" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:6px">
+            <option value="">— Aucun —</option>{% for pr in projets_list or [] %}<option value="{{ pr.id }}">{{ pr.reference or ('#' ~ pr.id) }} · {{ (pr.title or '')|truncate(28) }}</option>{% endfor %}</select></div>
     <button type="submit" class="btn btn-sm" style="background:#1565c0;color:#fff">+ Ajouter l'achat</button>
 </form>
 </div></div>

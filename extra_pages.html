@@ -3687,12 +3687,13 @@ function filterRecent() {
 <div class="card"><div class="card-body" style="padding:0">
 {% if purchases %}
 <table>
-<thead><tr><th>Date</th><th>Description</th><th>Total</th><th>Payé</th><th>Reste</th><th>Statut</th><th>Échéance</th><th>Action</th></tr></thead>
+<thead><tr><th>Date</th><th>Description</th><th>Projet</th><th>Total</th><th>Payé</th><th>Reste</th><th>Statut</th><th>Échéance</th><th>Action</th></tr></thead>
 <tbody>
 {% for p in purchases %}
 <tr style="{% if p.overdue %}background:#fde8e8{% endif %}">
     <td style="font-size:11px;font-family:monospace">{{ p.date or '-' }}</td>
     <td><strong>{{ p.description }}</strong>{% if p.categorie %}<br><span style="font-size:10px;color:#888">{{ p.categorie }}</span>{% endif %}</td>
+    <td style="font-size:11px">{% if p.project_reference %}<span style="background:#e3f2fd;color:#1565c0;padding:2px 7px;border-radius:8px;font-weight:600">📁 {{ p.project_reference }}</span>{% else %}<span style="color:#bbb">—</span>{% endif %}</td>
     <td style="font-weight:700">{{ "{:,.0f}".format(p.montant_total) }} F</td>
     <td style="color:#2e7d32">{{ "{:,.0f}".format(p.total_paid or 0) }} F</td>
     <td style="color:#c53030;font-weight:700">{{ "{:,.0f}".format(p.reste or 0) }} F</td>
@@ -3708,7 +3709,7 @@ function filterRecent() {
         <button type="button" class="btn btn-sm" style="background:#e3f2fd;color:#1565c0;font-size:10px;padding:3px 6px"
             data-id="{{ p.id }}" data-desc="{{ p.description or '' }}" data-cat="{{ p.categorie or '' }}"
             data-mt="{{ p.montant_total or 0 }}" data-date="{{ p.date or '' }}" data-ech="{{ p.date_echeance or '' }}"
-            data-dept="{{ p.departement or '' }}" data-notes="{{ p.notes or '' }}" data-ctr="{{ p.contract_id or '' }}"
+            data-dept="{{ p.departement or '' }}" data-notes="{{ p.notes or '' }}" data-ctr="{{ p.contract_id or '' }}" data-proj="{{ p.project_id or '' }}"
             onclick="openEditPurchaseEl(this)" title="Modifier">✏️</button>
         <form method="post" action="/fournisseurs/purchase/{{ p.id }}/delete" style="display:inline" 
             onsubmit="return confirm('Supprimer cet achat ? Les paiements liés doivent être supprimés d\'abord.')">
@@ -3757,6 +3758,13 @@ function filterRecent() {
         </select>
     </div>
     {% endif %}
+    <div style="margin-bottom:10px">
+        <label style="font-size:11px;color:#888;display:block">📁 Rattacher au projet</label>
+        <select name="project_id" id="ep_proj" style="width:100%;padding:7px;border:1.5px solid #ddd;border-radius:6px">
+            <option value="">— Aucun —</option>
+            {% for pr in sup_projects or [] %}<option value="{{ pr.id }}">{{ pr.reference or ('#' ~ pr.id) }} · {{ (pr.title or '')|truncate(32) }}{% if pr.status %} ({{ pr.status }}){% endif %}</option>{% endfor %}
+        </select>
+    </div>
     <div style="display:flex;gap:8px;justify-content:flex-end">
         <button type="button" class="btn btn-outline" onclick="document.getElementById('editPurchaseM').classList.remove('active')">Annuler</button>
         <button type="submit" class="btn btn-primary">💾 Enregistrer</button>
@@ -3767,9 +3775,9 @@ function filterRecent() {
 <script>
 function openEditPurchaseEl(b){
     var d = b.dataset;
-    openEditPurchase(d.id, d.desc, d.cat, d.mt, d.date, d.ech, d.dept, d.notes, d.ctr);
+    openEditPurchase(d.id, d.desc, d.cat, d.mt, d.date, d.ech, d.dept, d.notes, d.ctr, d.proj);
 }
-function openEditPurchase(id, desc, cat, mt, date, ech, dept, notes, ctr) {
+function openEditPurchase(id, desc, cat, mt, date, ech, dept, notes, ctr, proj) {
     document.getElementById('editPurchaseForm').action = '/fournisseurs/purchase/' + id + '/edit';
     document.getElementById('ep_desc').value = desc;
     document.getElementById('ep_cat').value = cat;
@@ -3779,6 +3787,7 @@ function openEditPurchase(id, desc, cat, mt, date, ech, dept, notes, ctr) {
     document.getElementById('ep_dept').value = dept;
     document.getElementById('ep_notes').value = notes;
     var ec = document.getElementById('ep_ctr'); if (ec) ec.value = ctr || '';
+    var ep = document.getElementById('ep_proj'); if (ep) ep.value = proj || '';
     document.getElementById('editPurchaseM').classList.add('active');
 }
 </script>
@@ -7617,9 +7626,14 @@ Total créances : <span style="color:#e8672a">{{ '{:,.0f}'.format(total) }} FCFA
 {% endif %}
 
 <div class="card"><div class="card-header"><h3>🧾 Pièces fournisseurs</h3></div>
-<div class="card-body" style="padding:0">
+<div class="card-body">
 {% if dettes %}
-<div class="table-wrap"><table>
+<div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+    <input type="text" id="searchPF" onkeyup="filterTable('searchPF','pfTable')" placeholder="🔍 Rechercher (réf, fournisseur, description...)" style="padding:7px 12px;border:1.5px solid #ddd;border-radius:8px;font-size:12px;width:280px;max-width:100%">
+    <button type="button" class="btn btn-outline btn-sm" onclick="sortTableDate('pfTable',4,'desc')" title="Plus récent d'abord">📅 Date ↓</button>
+    <button type="button" class="btn btn-outline btn-sm" onclick="sortTableDate('pfTable',4,'asc')" title="Plus ancien d'abord">📅 Date ↑</button>
+</div>
+<div class="table-wrap"><table id="pfTable">
 <thead><tr><th>Réf</th><th>Fournisseur</th><th>Description</th><th style="text-align:right">Montant</th><th>Date</th></tr></thead>
 <tbody>{% for d in dettes %}<tr>
 <td>{{ d.reference or '-' }}</td>

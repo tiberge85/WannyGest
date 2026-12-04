@@ -446,7 +446,13 @@ function filterStockCat(cat){
 <div class="card"><div class="card-header"><h3>🚚 Bons de commande</h3>
     <button class="btn btn-orange btn-sm" onclick="document.getElementById('addCM').classList.add('active')">+ Commande</button>
 </div><div class="card-body">
-{% if commandes %}<div class="table-wrap"><table>
+{% if commandes %}
+<div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+    <input type="text" id="searchBC" onkeyup="filterTable('searchBC','bcTable')" placeholder="🔍 Rechercher (réf, fournisseur, statut...)" style="padding:7px 12px;border:1.5px solid #ddd;border-radius:8px;font-size:12px;width:280px;max-width:100%">
+    <button type="button" class="btn btn-outline btn-sm" onclick="sortTableDate('bcTable',1,'desc')" title="Plus récent d'abord">📅 Date ↓</button>
+    <button type="button" class="btn btn-outline btn-sm" onclick="sortTableDate('bcTable',1,'asc')" title="Plus ancien d'abord">📅 Date ↑</button>
+</div>
+<div class="table-wrap"><table id="bcTable">
 <thead><tr><th>Réf</th><th>Date</th><th>Fournisseur</th><th>Total</th><th>Livraison prévue</th><th>Statut</th><th>Actions</th></tr></thead>
 <tbody>{% for c in commandes %}<tr style="cursor:pointer" onclick="location.href='/achats/commande/{{ c.id }}/preview'" title="Voir le bon de commande">
 <td><strong>{{ c.reference }}</strong></td><td>{{ c.date or '-' }}</td><td>{{ c.fournisseur_name or '-' }}</td>

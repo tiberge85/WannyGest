@@ -1110,7 +1110,31 @@
             r.style.display = r.textContent.toLowerCase().includes(f) ? '' : 'none';
         });
     }
-    
+
+    // Tri d'un tableau par une colonne de DATE (format YYYY-MM-DD ou JJ/MM/AAAA). dir = 'asc' | 'desc'
+    function sortTableDate(tableId, colIndex, dir) {
+        try {
+            var tb = document.querySelector('#' + tableId + ' tbody');
+            if (!tb) return;
+            function parseD(s) {
+                s = (s || '').trim();
+                var m = s.match(/(\d{4})-(\d{2})-(\d{2})/);
+                if (m) return m[1] + m[2] + m[3];
+                m = s.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+                if (m) return m[3] + m[2] + m[1];
+                return '00000000';
+            }
+            var rows = Array.prototype.slice.call(tb.querySelectorAll('tr'));
+            rows.sort(function(a, b) {
+                var ca = a.children[colIndex] ? a.children[colIndex].textContent : '';
+                var cb = b.children[colIndex] ? b.children[colIndex].textContent : '';
+                var da = parseD(ca), db = parseD(cb);
+                return dir === 'asc' ? (da < db ? -1 : da > db ? 1 : 0) : (da > db ? -1 : da < db ? 1 : 0);
+            });
+            rows.forEach(function(r) { tb.appendChild(r); });
+        } catch (e) {}
+    }
+
     // Mobile responsive handler
     function applyMobile() {
         var w = window.innerWidth;
