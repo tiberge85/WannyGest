@@ -95,17 +95,16 @@ function ceProjAuto(forceOpen){
     document.getElementById('ceProjId').value='';
     var list=_ceProj.slice();
     function _norm(x){return (x||'').toString().toLowerCase().trim().replace(/\s+/g,' ');}
-    // si un client est choisi → ne montrer QUE ses projets (jamais de repli sur toute la liste)
+    // si un client est choisi → ne montrer QUE ses projets. On cherche le nom du client
+    // partout dans le projet (réf + titre + client), car le nom peut figurer dans le titre
+    // plutôt que dans le champ client du projet. (jamais de repli sur toute la liste)
     if(cid || cname){
-        var nc=_norm(cname);
+        var words=_norm(cname).split(' ').filter(function(w){return w.length>=3;});
         list=list.filter(function(p){
             if(cid && p.client_id===cid) return true;
-            var pn=_norm(p.client_name);
-            if(!pn || !nc) return false;
-            if(pn===nc) return true;
-            // tolérant : « M. BATHILY » ↔ « BATHILY » (inclusion mutuelle, mots d'au moins 3 lettres)
-            if(nc.length>=3 && pn.length>=3 && (pn.indexOf(nc)>=0 || nc.indexOf(pn)>=0)) return true;
-            return false;
+            if(!words.length) return false;
+            var hay=_norm((p.ref||'')+' '+(p.title||'')+' '+(p.client_name||''));
+            return words.every(function(w){return hay.indexOf(w)>=0;});
         });
     }
     if(q){list=list.filter(function(p){return ((p.ref||'')+' '+(p.title||'')+' '+(p.client_name||'')).toLowerCase().indexOf(q)>=0;});}
