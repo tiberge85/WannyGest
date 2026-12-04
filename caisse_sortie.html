@@ -94,12 +94,21 @@ function ceProjAuto(forceOpen){
     var cname=(document.getElementById('ceCn').value||'').trim().toLowerCase();
     document.getElementById('ceProjId').value='';
     var list=_ceProj.slice();
-    // si un client est choisi → ne montrer QUE ses projets
+    function _norm(x){return (x||'').toString().toLowerCase().trim().replace(/\s+/g,' ');}
+    // si un client est choisi → ne montrer QUE ses projets (jamais de repli sur toute la liste)
     if(cid || cname){
-        var f=list.filter(function(p){return (cid && p.client_id===cid) || (cname && (p.client_name||'').toLowerCase()===cname);});
-        if(f.length) list=f;
+        var nc=_norm(cname);
+        list=list.filter(function(p){
+            if(cid && p.client_id===cid) return true;
+            var pn=_norm(p.client_name);
+            if(!pn || !nc) return false;
+            if(pn===nc) return true;
+            // tolérant : « M. BATHILY » ↔ « BATHILY » (inclusion mutuelle, mots d'au moins 3 lettres)
+            if(nc.length>=3 && pn.length>=3 && (pn.indexOf(nc)>=0 || nc.indexOf(pn)>=0)) return true;
+            return false;
+        });
     }
-    if(q){list=list.filter(function(p){return ((p.ref||'')+' '+(p.title||')')+' '+(p.client_name||'')).toLowerCase().indexOf(q)>=0;});}
+    if(q){list=list.filter(function(p){return ((p.ref||'')+' '+(p.title||'')+' '+(p.client_name||'')).toLowerCase().indexOf(q)>=0;});}
     list=list.slice(0,25);
     if(!list.length){drop.innerHTML='<div style="padding:8px 10px;color:#888;font-size:12px">Aucun projet'+(cid||cname?' pour ce client':'')+'. Demandez aux commerciaux de le créer.</div>';drop.style.display=(forceOpen||q)?'block':'none';return;}
     drop.innerHTML=list.map(function(p){return '<div onmousedown="ceProjPick('+p.id+',this)" data-lbl="'+((p.ref||'')+' · '+(p.title||'')).replace(/"/g,'&quot;')+'" style="padding:8px 10px;cursor:pointer;font-size:13px;border-bottom:1px solid #f0f0f0" onmouseover="this.style.background=\'#eef7f5\'" onmouseout="this.style.background=\'#fff\'"><strong>'+(p.ref||'')+'</strong> · '+(p.title||'')+(p.client_name?' <span style="color:#888;font-size:11px">— '+p.client_name+'</span>':'')+'</div>';}).join('');
