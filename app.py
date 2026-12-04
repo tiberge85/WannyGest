@@ -50984,12 +50984,21 @@ def client_finances(cid):
         WHERE d.client_id=? OR (COALESCE(d.client_id,0)=0 AND LOWER(TRIM(d.client_name))=LOWER(TRIM(?)))
         ORDER BY d.created_at DESC""", (cid, name))
 
-    # 5) Encaissements de caisse (PREUVES) — rattachés au client par le libellé/référence
+    # 5) Encaissements de caisse (PREUVES) — v224b : rattachement tolérant identique au dossier
+    #    (par client_id OU nom explicite OU libellé/source/référence) pour ne rien manquer.
+    try:
+        _cec2 = [r['name'] for r in conn.execute("PRAGMA table_info(caisse_entrees)").fetchall()]
+        if 'client_id' not in _cec2: conn.execute("ALTER TABLE caisse_entrees ADD COLUMN client_id INTEGER")
+        if 'client_name' not in _cec2: conn.execute("ALTER TABLE caisse_entrees ADD COLUMN client_name TEXT")
+        conn.commit()
+    except Exception: pass
     encaissements = _rows("""SELECT ce.id, ce.reference, ce.date, ce.source, ce.montant, ce.description,
                ce.payment_method, ce.created_at, u.full_name AS created_by_name
         FROM caisse_entrees ce LEFT JOIN users u ON u.id = ce.created_by
-        WHERE ce.description LIKE ? OR ce.reference LIKE ? OR ce.source LIKE ?
-        ORDER BY ce.date DESC, ce.id DESC""", (like, like, like))
+        WHERE ce.client_id=?
+           OR (COALESCE(ce.client_name,'')<>'' AND LOWER(TRIM(ce.client_name))=LOWER(TRIM(?)))
+           OR ce.description LIKE ? OR ce.reference LIKE ? OR ce.source LIKE ?
+        ORDER BY ce.date DESC, ce.id DESC""", (cid, name, like, like, like))
 
     # 6) Versements recouvrement liés au client (par notes/bordereau)
     versements = _rows("""SELECT rv.*, u.full_name AS agent
