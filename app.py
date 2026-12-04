@@ -8648,7 +8648,33 @@ def client_profile(cid):
     # Pieces caisse (expenses linked to client)
     try: data['depenses'] = [dict(r) for r in conn.execute("SELECT * FROM pieces_caisse WHERE supplier LIKE ? ORDER BY date DESC", (f'%{client["name"]}%',)).fetchall()]
     except: data['depenses'] = []
-    
+
+    # v224 : ENCAISSEMENTS (entrées d'argent) du client — rattachement tolérant.
+    # S'assurer des colonnes client sur caisse_entrees (idempotent).
+    try:
+        _cec = [r['name'] for r in conn.execute("PRAGMA table_info(caisse_entrees)").fetchall()]
+        if 'client_id' not in _cec: conn.execute("ALTER TABLE caisse_entrees ADD COLUMN client_id INTEGER")
+        if 'client_name' not in _cec: conn.execute("ALTER TABLE caisse_entrees ADD COLUMN client_name TEXT")
+        conn.commit()
+    except Exception: pass
+    _likec = f'%{_cname}%'
+    try:
+        data['encaissements'] = [dict(r) for r in conn.execute(
+            """SELECT ce.*, c.name AS caisse_nom FROM caisse_entrees ce
+               LEFT JOIN caisses c ON c.id=ce.caisse_id
+               WHERE ce.client_id=?
+                  OR (COALESCE(ce.client_name,'')<>'' AND LOWER(TRIM(ce.client_name))=LOWER(TRIM(?)))
+                  OR LOWER(COALESCE(ce.source,'')) LIKE LOWER(?)
+                  OR LOWER(COALESCE(ce.description,'')) LIKE LOWER(?)
+               ORDER BY ce.date DESC, ce.id DESC""",
+            (cid, _cname, _likec, _likec)).fetchall()]
+    except Exception:
+        data['encaissements'] = []
+    try:
+        data['encaissements_total'] = sum((e.get('montant') or 0) for e in data['encaissements'])
+    except Exception:
+        data['encaissements_total'] = 0
+
     conn.close()
     return render_template('extra_pages.html', page='client_profile', **data)
 
@@ -11237,10 +11263,19 @@ def caisse_entree_add():
         flash("⚠️ Choisissez la caisse à créditer — sans caisse, l'entrée n'apparaît ni dans le solde ni dans l'historique.", "error")
         return redirect('/caisse-sortie?tab=entrees')
 
+    # v224 : rattachement client (colonnes idempotentes)
     try:
-        conn.execute("""INSERT INTO caisse_entrees (reference, date, source, montant, description, payment_method, caisse_id, created_by)
-            VALUES (?,?,?,?,?,?,?,?)""",
-            (ref, date_op, source, montant, description, pay_method, caisse_id, session['user_id']))
+        _cec = [r['name'] for r in conn.execute("PRAGMA table_info(caisse_entrees)").fetchall()]
+        if 'client_id' not in _cec: conn.execute("ALTER TABLE caisse_entrees ADD COLUMN client_id INTEGER")
+        if 'client_name' not in _cec: conn.execute("ALTER TABLE caisse_entrees ADD COLUMN client_name TEXT")
+    except Exception: pass
+    _ce_cid_raw = (request.form.get('client_id', '') or '').strip()
+    _ce_cid = int(_ce_cid_raw) if _ce_cid_raw.isdigit() else None
+    _ce_cname = (request.form.get('client_name', '') or '').strip()
+    try:
+        conn.execute("""INSERT INTO caisse_entrees (reference, date, source, montant, description, payment_method, caisse_id, client_id, client_name, created_by)
+            VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (ref, date_op, source, montant, description, pay_method, caisse_id, _ce_cid, _ce_cname or None, session['user_id']))
     except Exception:
         # Fallback if caisse_id column not yet added
         conn.execute("""INSERT INTO caisse_entrees (reference, date, source, montant, description, payment_method, created_by)
@@ -37483,11 +37518,17 @@ def caisse_sortie():
     _pf_from, _pf_to = _period_bounds()
     sorties_dict = _apply_period(sorties_dict, _pf_from, _pf_to)
     entrees = _apply_period(entrees, _pf_from, _pf_to)
+    # v224 : liste clients pour rattacher une entrée d'argent à un client
+    try:
+        _cl_entree = [dict(r) for r in _gdb().execute("SELECT id, name FROM clients ORDER BY name").fetchall()]
+    except Exception:
+        _cl_entree = []
     return render_template('caisse_sortie.html', page='caisse_sortie',
         sorties=sorties_dict, stats=stats, month=month,
         tab=tab, entrees=entrees, total_entrees=total_entrees, caisses=caisses,
         voit_tout=voit_tout, solde_caisse_fonct=solde_caisse_fonct,
         status_filter=status_filter, search=search, day_filter=day_filter,
+        clients_entree=_cl_entree,
         date_from=_pf_from, date_to=_pf_to)
 
 @app.route('/caisse-sortie/demande', methods=['GET','POST'])

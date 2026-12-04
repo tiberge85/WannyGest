@@ -408,6 +408,7 @@ new Chart(document.getElementById('cTres'),{type:'doughnut',data:{labels:['Recet
 {% for t,icon,label in [
 ('profil','👤','Profil'),('notes','📝','Notes'),('visites','📋','Rapport visite'),
 ('factures','💰','Factures'),('devis','📄','Devis'),
+('encaissements','💵','Encaissements'),
 ('depenses','💸','Dépenses'),('contrats','📑','Contrats'),
 ('projets','📁','Projets'),('tickets','🛠️','Tickets'),
 ('attachments','📎','Pièces jointes'),('reminders','⏰','Rappels')] %}
@@ -487,6 +488,21 @@ new Chart(document.getElementById('cTres'),{type:'doughnut',data:{labels:['Recet
 <td><span class="badge-status {{ d.status }}">{{ d.status }}</span></td>
 <td><a href="/devis/preview/{{ d.id }}" class="btn btn-sm btn-outline" style="font-size:9px">👁️</a></td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p style="text-align:center;color:#999;padding:20px">Aucun devis</p>{% endif %}
+</div></div>
+
+{% elif tab == 'encaissements' %}
+<div class="card"><div class="card-header"><h3>💵 Encaissements (entrées d'argent) — {{ '{:,.0f}'.format(encaissements_total or 0) }} F</h3></div><div class="card-body" style="padding:0">
+{% if encaissements %}
+<div class="table-wrap"><table><thead><tr><th>Date</th><th>Réf</th><th>Source / Objet</th><th style="text-align:right">Montant</th><th>Moyen</th><th>Caisse</th></tr></thead>
+<tbody>{% for e in encaissements %}<tr>
+<td style="font-size:11px">{{ e.date or '-' }}</td>
+<td style="font-size:11px;font-family:monospace">{{ e.reference or '-' }}</td>
+<td style="font-size:12px">{{ e.source or '-' }}{% if e.description %}<br><span style="font-size:10px;color:#888">{{ e.description }}</span>{% endif %}</td>
+<td style="text-align:right;font-weight:700;color:#2e7d32">{{ '{:,.0f}'.format(e.montant or 0) }} F</td>
+<td style="font-size:11px">{{ e.payment_method or '-' }}</td>
+<td style="font-size:11px">{{ e.caisse_nom or '-' }}</td>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}<p style="text-align:center;color:#999;padding:20px">Aucune entrée d'argent enregistrée pour ce client</p>{% endif %}
 </div></div>
 
 {% elif tab == 'depenses' %}

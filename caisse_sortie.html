@@ -40,6 +40,12 @@
     <div class="form-row"><div class="form-group"><label>Date</label><input type="date" name="date" required></div>
     <div class="form-group"><label>Source</label><input type="text" name="source" required placeholder="Client, vente..."></div>
     <div class="form-group"><label>Montant (F)</label><input type="number" name="montant" step="1" min="0" required></div></div>
+    <div class="form-group" style="position:relative"><label>👤 Client concerné <span style="font-size:10px;color:#888">(pour l'afficher dans son dossier financier)</span></label>
+        <input type="text" id="ceCn" name="client_name" autocomplete="off" placeholder="🔍 Tapez le nom du client…" oninput="ceCliAuto()" onfocus="ceCliAuto()" onblur="setTimeout(function(){var d=document.getElementById('ceCliDrop');if(d)d.style.display='none'},200)" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:6px">
+        <input type="hidden" name="client_id" id="ceCliId">
+        <div id="ceCliDrop" style="display:none;position:absolute;z-index:60;left:0;right:0;top:100%;background:#fff;border:1px solid #ccc;border-radius:6px;max-height:220px;overflow:auto;box-shadow:0 4px 12px rgba(0,0,0,.15)"></div>
+    </div>
+    <script type="application/json" id="ceCliData">[{% for c in clients_entree or [] %}{"id":{{ c.id }},"name":{{ c.name|tojson }}}{{ "," if not loop.last }}{% endfor %}]</script>
     <div class="form-row">
         <div class="form-group"><label>💰 Caisse de destination *</label>
             <select name="caisse_id" required>
@@ -52,7 +58,13 @@
     </div>
     <div class="form-group"><label>Description</label><input type="text" name="description"></div>
     <button type="submit" class="btn btn-primary btn-sm">📥 Enregistrer l'entrée</button>
-</form></div></div>
+</form>
+<script>
+var _ceCli=[];try{_ceCli=JSON.parse(document.getElementById('ceCliData').textContent||'[]');}catch(e){}
+function ceCliAuto(){var inp=document.getElementById('ceCn');var drop=document.getElementById('ceCliDrop');var q=(inp.value||'').trim().toLowerCase();document.getElementById('ceCliId').value='';var m=_ceCli.filter(function(c){return !q||(c.name||'').toLowerCase().indexOf(q)>=0;}).slice(0,20);if(!m.length){drop.style.display='none';return;}drop.innerHTML=m.map(function(c){return '<div onmousedown="ceCliPick('+c.id+',this)" data-name="'+(c.name||'').replace(/"/g,'&quot;')+'" style="padding:8px 10px;cursor:pointer;font-size:13px;border-bottom:1px solid #f0f0f0" onmouseover="this.style.background=\'#eef7f5\'" onmouseout="this.style.background=\'#fff\'">'+(c.name||'')+'</div>';}).join('');drop.style.display='block';}
+function ceCliPick(id,el){document.getElementById('ceCn').value=el.getAttribute('data-name');document.getElementById('ceCliId').value=id;document.getElementById('ceCliDrop').style.display='none';}
+</script>
+</div></div>
 
 {% if entrees %}
 <div class="card"><div class="card-header"><h3>Entrées du mois ({{ '{:,.0f}'.format(total_entrees) }} F)</h3></div><div class="card-body" style="padding:0"><div class="table-wrap"><div style="margin-bottom:8px;display:flex;justify-content:flex-end"><input type="text" id="searchInput" placeholder="🔍 Rechercher..." onkeyup="filterTable('searchInput','dataTable')" style="padding:7px 12px;border:1.5px solid #ddd;border-radius:8px;font-size:12px;width:220px"></div><table id="dataTable">
