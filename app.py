@@ -8577,13 +8577,14 @@ def client_profile(cid):
     except Exception:
         try: data['contrats'] = [dict(r) for r in conn.execute("SELECT * FROM contracts WHERE client_id=? ORDER BY created_at DESC", (cid,)).fetchall()]
         except Exception: data['contrats'] = []
-    # Visites (v212 : rattachement tolérant — par client_id OU par nom, comme les devis,
-    # pour que les rapports de visite apparaissent toujours dans le dossier, bien datés)
+    # Visites (v212b : la VRAIE table est visit_reports — pas `visits` (vide/inexistante).
+    # Rattachement tolérant par client_id OU par nom, comme les devis, pour que les
+    # rapports de visite apparaissent toujours dans le dossier, bien datés.)
     try: data['visites'] = [dict(r) for r in conn.execute(
-        "SELECT * FROM visits WHERE client_id=? OR (COALESCE(client_id,0)=0 AND LOWER(TRIM(client_name))=LOWER(TRIM(?))) "
+        "SELECT * FROM visit_reports WHERE client_id=? OR (COALESCE(client_id,0)=0 AND LOWER(TRIM(client_name))=LOWER(TRIM(?))) "
         "ORDER BY COALESCE(visit_date,'') DESC, created_at DESC", (cid, _cname)).fetchall()]
     except:
-        try: data['visites'] = [dict(r) for r in conn.execute("SELECT * FROM visits WHERE client_id=? ORDER BY created_at DESC", (cid,)).fetchall()]
+        try: data['visites'] = [dict(r) for r in conn.execute("SELECT * FROM visit_reports WHERE client_id=? ORDER BY created_at DESC", (cid,)).fetchall()]
         except: data['visites'] = []
     # Tickets
     try: data['tickets'] = [dict(r) for r in conn.execute("SELECT * FROM tickets WHERE client_id=? ORDER BY created_at DESC", (cid,)).fetchall()]
@@ -10792,7 +10793,14 @@ def invoice_new():
         flash(f"Facture {ref} créée — écriture auto : 411 → 701 ({total_ht:,.0f} F HT){'  +TVA ' + f'{tva:,.0f} F' if tva > 0 else ''}", "success")
         return redirect(url_for('comptabilite_page'))
     clients = get_all_clients()
-    return render_template('invoice_new.html', page='comptabilite', clients=clients)
+    # v215 : catalogue d'articles pour faciliter l'édition (désignation + prix)
+    try:
+        _cat = _catalogue_articles()
+        catalog_items = [{'designation': a.get('designation',''),
+                          'prix': float(a.get('pp') or a.get('pu') or 0)} for a in _cat if a.get('designation')]
+    except Exception:
+        catalog_items = []
+    return render_template('invoice_new.html', page='comptabilite', clients=clients, catalog_items=catalog_items)
 
 @app.route('/devis/convert/<int:did>')
 @permission_required('convertir_devis')
@@ -11109,18 +11117,58 @@ def invoice_edit(fid):
     inv = conn.execute("SELECT * FROM invoices WHERE id=?", (fid,)).fetchone()
     if not inv: flash("Non trouvée","error"); return redirect(url_for('comptabilite_page'))
     if request.method == 'POST':
+        # v215 : lignes d'articles modifiables (comme la création). HT recalculé depuis les lignes.
+        import json as _json215
+        _items = []; _i = 1
+        while request.form.get(f'item_{_i}_designation'):
+            _q = int(request.form.get(f'item_{_i}_qty', 1) or 1)
+            _p = float(request.form.get(f'item_{_i}_prix', 0) or 0)
+            _items.append({'num': _i, 'designation': request.form.get(f'item_{_i}_designation',''),
+                           'detail': request.form.get(f'item_{_i}_detail',''), 'qty': _q, 'prix': _p, 'remise': 0})
+            _i += 1
+        total_ht = float(request.form.get('total_ht',0) or 0)
+        if _items:
+            total_ht = sum(it['qty'] * it['prix'] for it in _items)
+        # TVA robuste côté serveur (si le champ calculé n'est pas transmis)
+        _tva_active = request.form.get('tva_active') in ('1','true','on','yes')
+        _tva_rate = float(request.form.get('tva_rate', 18) or 18)
+        tva = float(request.form.get('tva',0) or 0)
+        if _tva_active and not tva and total_ht:
+            tva = round(total_ht * _tva_rate / 100, 0)
+        elif not _tva_active:
+            tva = 0
+        total_ttc = float(request.form.get('total_ttc',0) or 0)
+        if not total_ttc and total_ht:
+            total_ttc = total_ht + tva
+        amount = float(request.form.get('amount',0) or 0) or total_ttc
+        try: conn.execute("ALTER TABLE invoices ADD COLUMN items_json TEXT")
+        except: pass
         conn.execute("""UPDATE invoices SET client_name=?, objet=?, amount=?, total_ht=?, tva=?, total_ttc=?,
             description=?, due_date=?, payment_method=?, notes=? WHERE id=?""",
             (request.form.get('client_name',''), request.form.get('objet',''),
-             float(request.form.get('amount',0) or 0), float(request.form.get('total_ht',0) or 0),
-             float(request.form.get('tva',0) or 0), float(request.form.get('total_ttc',0) or 0),
+             amount, total_ht, tva, total_ttc,
              request.form.get('description',''), request.form.get('due_date',''),
              request.form.get('payment_method',''), request.form.get('notes',''), fid))
+        if _items:
+            try: conn.execute("UPDATE invoices SET items_json=? WHERE id=?", (_json215.dumps(_items), fid))
+            except: pass
         conn.commit(); conn.close()
         flash("Facture modifiée","success"); return redirect(f'/comptabilite/facture/view/{fid}')
     conn.close()
     clients = get_all_clients()
-    return render_template('invoice_edit.html', page='comptabilite', inv=dict(inv), clients=clients)
+    # v215 : lignes existantes + catalogue
+    inv_d = dict(inv)
+    import json as _json215b
+    try: existing_items = _json215b.loads(inv_d.get('items_json') or '[]')
+    except Exception: existing_items = []
+    try:
+        _cat = _catalogue_articles()
+        catalog_items = [{'designation': a.get('designation',''),
+                          'prix': float(a.get('pp') or a.get('pu') or 0)} for a in _cat if a.get('designation')]
+    except Exception:
+        catalog_items = []
+    return render_template('invoice_edit.html', page='comptabilite', inv=inv_d, clients=clients,
+                           existing_items=existing_items, catalog_items=catalog_items)
 
 # ======================== CAISSE (Entrées + Sorties) ========================
 
@@ -11877,6 +11925,8 @@ def visite_convert_to_devis(vid):
         items = []
         i = 1
         while request.form.get(f'item_{i}_designation'):
+            try: _sol = int(request.form.get(f'item_{i}_solution', 1) or 1)
+            except Exception: _sol = 1
             items.append({
                 'num': i,
                 'designation': request.form.get(f'item_{i}_designation', ''),
@@ -11884,28 +11934,15 @@ def visite_convert_to_devis(vid):
                 'qty': int(request.form.get(f'item_{i}_qty', 1) or 1),
                 'prix': float(request.form.get(f'item_{i}_prix', 0) or 0),
                 'remise': float(request.form.get(f'item_{i}_remise', 0) or 0),
+                'solution': _sol if _sol >= 1 else 1,
             })
             i += 1
-        
-        total_ht = sum(it['qty'] * it['prix'] - it['remise'] for it in items)
+
         main_oeuvre = float(request.form.get('main_oeuvre', 0) or 0)
         petites_fourn = float(request.form.get('petites_fournitures', 0) or 0)
-        # Remise en % (prioritaire) ou montant fixe
         remise_pct_raw = (request.form.get('remise_pct', '') or '').strip()
-        if remise_pct_raw:
-            try:
-                pct = float(remise_pct_raw.replace(',', '.'))
-                base_remise = total_ht + main_oeuvre + petites_fourn
-                remise_glob = round(base_remise * pct / 100, 0)
-            except: remise_glob = float(request.form.get('remise', 0) or 0)
-        else:
-            remise_glob = float(request.form.get('remise', 0) or 0)
-        
-        # TVA optionnelle — base HT = pièces + main d'œuvre (cohérent avec /devis/new)
         tva_active = 1 if request.form.get('tva_active') in ('1','true','on','yes') else 0
         tva_rate = float(request.form.get('tva_rate', 18) or 18)
-        tva_amount = round((total_ht + main_oeuvre - remise_glob) * tva_rate / 100, 0) if tva_active else 0
-        total_ttc = total_ht + main_oeuvre + petites_fourn - remise_glob + tva_amount
 
         # v213 : objet + client MODIFIABLES au moment de la transformation
         _cid_raw = (request.form.get('client_id', '') or '').strip()
@@ -11914,36 +11951,67 @@ def visite_convert_to_devis(vid):
         _client_code = (request.form.get('client_code', '') or '').strip() or (visit.get('client_code', '') or '')
         cur_u = get_user_by_id(session['user_id'])
         redacteur_name = (cur_u['full_name'] if cur_u else '') or 'Utilisateur'
-
-        # v160 : appel create_devis avec la BONNE signature positionnelle (corrige
-        # "table devis has no column named date") ; même schéma que /devis/new.
-        objet = (request.form.get('objet', '') or '').strip() or \
+        objet_base = (request.form.get('objet', '') or '').strip() or \
                 f"Suite à la visite du {visit.get('visit_date','')} chez {_client_name}"
+
+        # v214 : helper — crée UN proforma à partir d'une liste d'articles + frais donnés
+        def _make_proforma(grp_items, obj, mo, pf, rem_pct_raw, rem_fixe):
+            _ht = sum(it['qty'] * it['prix'] - it['remise'] for it in grp_items)
+            if rem_pct_raw:
+                try: _rem = round((_ht + mo + pf) * float(rem_pct_raw.replace(',', '.')) / 100, 0)
+                except Exception: _rem = float(rem_fixe or 0)
+            else:
+                _rem = float(rem_fixe or 0)
+            _tva = round((_ht + mo - _rem) * tva_rate / 100, 0) if tva_active else 0
+            _ttc = _ht + mo + pf - _rem + _tva
+            # renuméroter les articles pour un affichage propre
+            _clean = [dict(it, num=k+1) for k, it in enumerate(grp_items)]
+            _did, _ref = create_devis(
+                client_id, _client_name, _client_code, redacteur_name,
+                obj, json.dumps(_clean), _ht, pf, _ttc, mo, _rem, '',
+                session['user_id'], 'proforma')
+            try:
+                _cz = _gdb()
+                _cz.execute("UPDATE devis SET tva_active=?, tva_rate=?, tva_amount=?, redacteur=? WHERE id=?",
+                            (tva_active, tva_rate, _tva, redacteur_name, _did))
+                _cz.commit(); _cz.close()
+            except Exception: pass
+            return _did, _ref, _ttc
+
+        # Regrouper par solution (dans l'ordre d'apparition)
+        _order = []
+        _groups = {}
+        for it in items:
+            s = it.get('solution', 1)
+            if s not in _groups:
+                _groups[s] = []; _order.append(s)
+            _groups[s].append(it)
+        _split = (request.form.get('split_by_solution') in ('1','true','on','yes')) and len(_order) >= 2
+
         try:
-            did, ref = create_devis(
-                client_id, _client_name,
-                _client_code, redacteur_name,
-                objet, json.dumps(items), total_ht, petites_fourn, total_ttc,
-                main_oeuvre, remise_glob, '', session['user_id'], 'proforma'
-            )
+            if _split:
+                # Un proforma par solution ; frais globaux mis à 0 (ajustables ensuite)
+                _refs = []; _first_did = None; _sum_ttc = 0
+                for _n in _order:
+                    _obj = f"{objet_base} — Solution {_n}"
+                    _did, _ref, _ttc = _make_proforma(_groups[_n], _obj, 0, 0, '', 0)
+                    _refs.append(_ref); _sum_ttc += _ttc
+                    if _first_did is None: _first_did = _did
+                try: update_visit_proforma(vid, _refs[0], _sum_ttc, session['user_id'])
+                except Exception: pass
+                flash(f"✅ {len(_refs)} proformas créés depuis la visite : {', '.join(_refs)} "
+                      f"(total {_sum_ttc:,.0f} XOF). Ajustez les frais si besoin.", "success")
+                return redirect('/devis?tab=proforma')
+            else:
+                did, ref, total_ttc = _make_proforma(items, objet_base, main_oeuvre, petites_fourn,
+                                                      remise_pct_raw, request.form.get('remise', 0))
+                try: update_visit_proforma(vid, ref, total_ttc, session['user_id'])
+                except Exception: pass
+                flash(f"✅ Proforma {ref} créé depuis la visite ({total_ttc:,.0f} XOF)", "success")
+                return redirect(f'/devis/edit/{did}')
         except Exception as e:
             flash(f"Erreur création proforma : {e}", "error")
             return redirect(f'/visites/{vid}/convert-to-devis')
-        # Compléter TVA + rédacteur
-        try:
-            _cz = _gdb()
-            _cz.execute("UPDATE devis SET tva_active=?, tva_rate=?, tva_amount=?, redacteur=? WHERE id=?",
-                        (tva_active, tva_rate, tva_amount, redacteur_name, did))
-            _cz.commit(); _cz.close()
-        except: pass
-
-        # Marquer la visite comme transformée
-        try:
-            update_visit_proforma(vid, ref, total_ttc, session['user_id'])
-        except: pass
-        
-        flash(f"✅ Proforma {ref} créé depuis la visite ({total_ttc:,.0f} XOF)", "success")
-        return redirect(f'/devis/edit/{did}')
     
     # GET : afficher le formulaire pré-rempli avec données visite
     # v173b : rapprochement automatique visite ↔ catalogue produits.

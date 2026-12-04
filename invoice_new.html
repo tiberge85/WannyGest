@@ -2,7 +2,9 @@
 <div class="page-header"><h1>💰 Nouvelle facture</h1><a href="/comptabilite" class="btn btn-outline btn-sm">← Retour</a></div>
 <div class="card" style="max-width:800px"><div class="card-body"><form method="post">
     <div class="form-row">
-        <div class="form-group"><label>Client *</label><select name="client_id" onchange="var o=this.options[this.selectedIndex];document.getElementById('cn').value=o.text||''"><option value="">—</option>{% for c in clients %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select></div>
+        <div class="form-group"><label>Client *</label>
+            <input type="text" id="cliSearch" onkeyup="filterCli()" placeholder="🔍 Rechercher un client..." style="width:100%;padding:7px;border:1.5px solid #1A7A6D;border-radius:6px;margin-bottom:5px;font-size:13px">
+            <select name="client_id" id="cliSel" onchange="var o=this.options[this.selectedIndex];document.getElementById('cn').value=o.getAttribute('data-name')||o.text||''"><option value="">—</option>{% for c in clients %}<option value="{{ c.id }}" data-name="{{ c.name }}">{{ c.name }}</option>{% endfor %}</select></div>
         <div class="form-group"><label>Nom client</label><input type="text" name="client_name" id="cn" required></div>
     </div>
     <div class="form-group"><label>Objet *</label><input type="text" name="objet" required placeholder="Installation vidéosurveillance..."></div>
@@ -12,8 +14,9 @@
         <label style="font-weight:700;color:#1A7A6D;font-size:13px">🧾 Articles / prestations</label>
         <div id="items" style="margin-top:8px"></div>
         <button type="button" class="btn btn-outline btn-sm" onclick="addItem()" style="margin-top:6px">+ Ajouter une ligne</button>
-        <div style="font-size:10px;color:#888;margin-top:4px">Le Montant HT est calculé automatiquement à partir des lignes. Pour un forfait, saisissez une seule ligne.</div>
+        <div style="font-size:10px;color:#888;margin-top:4px">💡 Tapez dans « Désignation » pour choisir un article du catalogue — le prix se remplit automatiquement. Le Montant HT est calculé à partir des lignes.</div>
     </div>
+    <datalist id="artCat">{% for a in catalog_items %}<option value="{{ a.designation }}" data-prix="{{ a.prix|int }}">{% endfor %}</datalist>
 
     <!-- TVA checkbox -->
     <div style="background:#fff8ed;padding:10px;border-radius:8px;border:1px solid #ffe4b5;margin-bottom:12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
@@ -42,6 +45,18 @@
     <div style="display:flex;gap:10px;margin-top:14px"><a href="/comptabilite" class="btn btn-outline">Annuler</a><button type="submit" class="btn btn-primary">💰 Créer la facture</button></div>
 </form></div></div>
 <script>
+function filterCli(){var q=(document.getElementById('cliSearch').value||'').toLowerCase();var s=document.getElementById('cliSel');for(var i=0;i<s.options.length;i++){var o=s.options[i];if(!o.value)continue;o.style.display=(o.text.toLowerCase().indexOf(q)>=0)?'':'none';}}
+function fillPrix(inp){
+    var val=inp.value;var opts=document.querySelectorAll('#artCat option');
+    for(var k=0;k<opts.length;k++){
+        if(opts[k].value===val){
+            var prix=parseFloat(opts[k].getAttribute('data-prix')||0);
+            var row=inp.closest('.inv-row');var pf=row.querySelector('input[name$="_prix"]');
+            if(pf && prix>0 && (!pf.value || parseFloat(pf.value)===0)){pf.value=prix;recalc();}
+            break;
+        }
+    }
+}
 var _n = 0;
 function addItem(d, det, q, p){
     _n++;
@@ -51,7 +66,7 @@ function addItem(d, det, q, p){
     row.style.cssText = 'display:flex;gap:6px;align-items:flex-end;margin-bottom:6px;flex-wrap:wrap';
     row.innerHTML =
         '<div style="flex:3;min-width:160px"><label style="font-size:11px">Désignation</label>'
-        + '<input type="text" name="item_'+i+'_designation" placeholder="Ex: CAMERA FIXE" oninput="recalc()" style="width:100%" value="'+(d||'')+'"></div>'
+        + '<input type="text" name="item_'+i+'_designation" list="artCat" placeholder="Ex: CAMERA FIXE" oninput="recalc()" onchange="fillPrix(this)" style="width:100%" value="'+(d||'')+'"></div>'
         + '<div style="flex:2;min-width:120px"><label style="font-size:11px">Détail</label>'
         + '<input type="text" name="item_'+i+'_detail" placeholder="(optionnel)" style="width:100%" value="'+(det||'')+'"></div>'
         + '<div style="flex:0 0 60px"><label style="font-size:11px">Qté</label>'
