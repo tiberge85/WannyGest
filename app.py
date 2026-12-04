@@ -19509,10 +19509,12 @@ def compta_caisse_detail(cid):
     period = request.args.get('period', datetime.now().strftime('%Y-%m'))
     # v162 : inclure aussi les transferts inter-caisses ENTRANTS (dest_caisse_id) et sortants
     # (avant : seules les lignes caisse_id=cid apparaissaient → un virement reçu n'était pas visible)
+    # v227 : qui a effectué l'opération (jointure users sur created_by)
     operations = [dict(r) for r in conn.execute(
-        """SELECT * FROM caisse_operations
-           WHERE (caisse_id=? OR (type='transfert' AND (source_caisse_id=? OR dest_caisse_id=?)))
-             AND strftime('%Y-%m',created_at)=? ORDER BY created_at DESC""",
+        """SELECT co.*, u.full_name AS qui, u.role AS qui_role FROM caisse_operations co
+           LEFT JOIN users u ON u.id=co.created_by
+           WHERE (co.caisse_id=? OR (co.type='transfert' AND (co.source_caisse_id=? OR co.dest_caisse_id=?)))
+             AND strftime('%Y-%m',co.created_at)=? ORDER BY co.created_at DESC""",
         (cid, cid, cid, period)).fetchall()]
     # Sens d'affichage par opération (entrée/sortie pour ce compte précis)
     for o in operations:

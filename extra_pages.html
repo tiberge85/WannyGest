@@ -1790,11 +1790,12 @@ function openEditCaisse(cid, name, desc, soldeInit, respId) {
 <div class="card-body" style="padding:0">
 {% if operations %}
 <div class="table-wrap"><table>
-<thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Réf</th><th style="text-align:right">Montant</th>{% if current_user and current_user.role == 'admin' %}<th>Actions</th>{% endif %}</tr></thead>
+<thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Effectué par</th><th>Réf</th><th style="text-align:right">Montant</th>{% if current_user and current_user.role == 'admin' %}<th>Actions</th>{% endif %}</tr></thead>
 <tbody>{% for op in operations %}<tr>
 <td style="font-size:11px">{{ op.created_at[:16] if op.created_at else '-' }}</td>
 <td><span style="padding:2px 6px;border-radius:8px;font-size:9px;{% if op.dir=='in' %}background:#e8f5e9;color:#2e7d32{% else %}background:#fde8e8;color:#c53030{% endif %}">{% if op.type=='transfert' %}{% if op.dir=='in' %}↘ transfert reçu{% else %}↗ transfert émis{% endif %}{% else %}{{ op.type }}{% endif %}</span></td>
 <td>{{ op.description or '-' }}</td>
+<td style="font-size:11px">{% if op.qui %}<span style="font-weight:600">👤 {{ op.qui }}</span>{% if op.qui_role %}<br><span style="font-size:9px;color:#888">{{ op.qui_role }}</span>{% endif %}{% else %}<span style="color:#bbb">—</span>{% endif %}</td>
 <td style="font-size:10px;color:#888">{{ op.reference or '-' }}</td>
 <td style="text-align:right;font-weight:700;color:{% if op.dir=='in' %}#2e7d32{% else %}#c53030{% endif %}">{% if op.dir=='in' %}+{% else %}-{% endif %}{{ '{:,.0f}'.format(op.amount) }} F</td>
 {% if current_user and current_user.role == 'admin' %}
