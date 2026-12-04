@@ -570,13 +570,15 @@ new Chart(document.getElementById('cTres'),{type:'doughnut',data:{labels:['Recet
 <button type="submit" class="btn btn-primary btn-sm">📎 Ajouter</button>
 </form>
 {% if attachments %}
+<p style="font-size:10px;color:#888;margin:0 0 8px">🔗 = document généré automatiquement (proforma, facture, rapport de visite) — lien vers le document vivant. 📄 = fichier téléversé.</p>
 {% for a in attachments %}
 <div style="display:flex;align-items:center;gap:10px;padding:8px;border-bottom:1px solid #f0f0f0">
-<span style="font-size:20px">📄</span>
-<div style="flex:1"><div style="font-size:12px;font-weight:700">{{ a.original_name }}</div>
-<div style="font-size:10px;color:#888">{{ a.category }} — {{ a.created_at[:16] if a.created_at else '' }}{% if a.notes %} — {{ a.notes }}{% endif %}</div></div>
-<a href="/uploads/clients/{{ a.filename }}" target="_blank" class="btn btn-outline btn-sm" style="font-size:9px">📥</a>
-<a href="/clients/{{ client.id }}/attachment/delete/{{ a.id }}" class="btn btn-sm" style="color:#c53030;font-size:9px" onclick="return confirm('Supprimer cette pièce jointe ?')">🗑️</a>
+<span style="font-size:20px">{% if a.link_url %}{% if a.category == 'facture' %}🧾{% elif a.category == 'proforma' or a.category == 'devis' %}📄{% elif a.category == 'rapport' %}📋{% else %}🔗{% endif %}{% else %}📄{% endif %}</span>
+<div style="flex:1"><div style="font-size:12px;font-weight:700">{{ a.original_name }}{% if a.link_url %} <span style="font-size:8px;background:#e3f2fd;color:#1565c0;padding:1px 5px;border-radius:8px;vertical-align:middle">AUTO</span>{% endif %}</div>
+<div style="font-size:10px;color:#888">{{ a.category }} — {{ a.created_at[:16] if a.created_at else '' }}{% if a.notes and a.notes != a.original_name %} — {{ a.notes }}{% endif %}</div></div>
+{% if a.link_url %}<a href="{{ a.link_url }}" target="_blank" class="btn btn-outline btn-sm" style="font-size:9px">🔗 Ouvrir</a>
+{% else %}<a href="/uploads/clients/{{ a.filename }}" target="_blank" class="btn btn-outline btn-sm" style="font-size:9px">📥</a>{% endif %}
+<a href="/clients/{{ client.id }}/attachment/delete/{{ a.id }}" class="btn btn-sm" style="color:#c53030;font-size:9px" onclick="return confirm('Retirer cette pièce jointe ?')">🗑️</a>
 </div>
 {% endfor %}
 {% else %}<p style="text-align:center;color:#999;font-size:12px">Aucune pièce jointe</p>{% endif %}

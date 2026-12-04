@@ -8517,6 +8517,47 @@ def _sync_client_from_prospects(cid):
         except Exception: pass
 
 
+# ============ v216 : archivage auto des documents dans « Pièces jointes » du client ============
+def _ensure_client_attach_link_cols(conn):
+    """Ajoute les colonnes de lien à client_attachments (idempotent)."""
+    try:
+        cols = [r['name'] for r in conn.execute("PRAGMA table_info(client_attachments)").fetchall()]
+        for c, t in (('link_url', 'TEXT'), ('source_type', 'TEXT'), ('source_id', 'INTEGER')):
+            if c not in cols:
+                conn.execute(f"ALTER TABLE client_attachments ADD COLUMN {c} {t}")
+        conn.commit()
+    except Exception:
+        pass
+
+def _attach_client_doc(client_id, client_name, category, title, link_url, source_type, source_id):
+    """Range un document généré (proforma, visite, facture) dans les pièces jointes du client,
+    comme un LIEN daté vers le document (pas de copie de fichier). Idempotent par (type, id)."""
+    try:
+        conn = _gdb()
+        _ensure_client_attach_link_cols(conn)
+        cid = client_id
+        if not cid and client_name:
+            r = conn.execute("SELECT id FROM clients WHERE LOWER(TRIM(name))=LOWER(TRIM(?)) LIMIT 1",
+                             (client_name,)).fetchone()
+            if r: cid = r['id']
+        if not cid:
+            conn.close(); return False
+        # éviter les doublons
+        ex = conn.execute("SELECT id FROM client_attachments WHERE client_id=? AND source_type=? AND source_id=?",
+                          (cid, source_type, source_id)).fetchone()
+        if ex:
+            conn.close(); return True
+        conn.execute("""INSERT INTO client_attachments
+            (client_id, filename, original_name, file_type, category, notes, link_url, source_type, source_id, created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,datetime('now'))""",
+            (cid, '', title, 'lien', category, title, link_url, source_type, source_id))
+        conn.commit(); conn.close()
+        return True
+    except Exception:
+        try: conn.close()
+        except Exception: pass
+        return False
+
 @app.route('/clients/<int:cid>')
 @permission_required('clients')
 def client_profile(cid):
@@ -10790,6 +10831,12 @@ def invoice_new():
                 auto_ecriture(conn, today, f"TVA collectée sur {ref}", '411', '443', tva, ref)
         except: pass
         conn.commit(); conn.close()
+        # v216 : ranger la facture dans les pièces jointes du client (lien daté)
+        try:
+            _attach_client_doc(int(request.form.get('client_id',0) or 0) or None,
+                               request.form.get('client_name',''), 'facture',
+                               f"Facture {ref}", f"/comptabilite/facture/view/{inv_id}", 'facture', inv_id)
+        except Exception: pass
         flash(f"Facture {ref} créée — écriture auto : 411 → 701 ({total_ht:,.0f} F HT){'  +TVA ' + f'{tva:,.0f} F' if tva > 0 else ''}", "success")
         return redirect(url_for('comptabilite_page'))
     clients = get_all_clients()
@@ -11827,7 +11874,17 @@ def visites_new():
         user = get_user_by_id(session['user_id'])
         log_activity(session['user_id'], user['full_name'] if user else '?',
                     'Visite', f"Rapport de visite créé — {client_name}", request.remote_addr)
-        
+        # v216 : ranger le rapport de visite dans les pièces jointes du client (lien daté)
+        try:
+            _cv = _gdb()
+            _vr = _cv.execute("SELECT id FROM visit_reports WHERE created_by=? ORDER BY id DESC LIMIT 1",
+                              (session['user_id'],)).fetchone()
+            _cv.close()
+            if _vr:
+                _attach_client_doc(client_id, client_name, 'rapport',
+                                   f"Rapport de visite #{_vr['id']}", f"/visites/{_vr['id']}", 'visite', _vr['id'])
+        except Exception: pass
+
         # v157 : Notifier tous les commerciaux qu'une nouvelle visite à traiter (pour faire proforma)
         try:
             notify_roles(['commercial','admin','dg'],
@@ -11997,6 +12054,8 @@ def visite_convert_to_devis(vid):
                     _did, _ref, _ttc = _make_proforma(_groups[_n], _obj, 0, 0, '', 0)
                     _refs.append(_ref); _sum_ttc += _ttc
                     if _first_did is None: _first_did = _did
+                    try: _attach_client_doc(client_id, _client_name, 'proforma', f"Proforma {_ref}", f"/devis/preview/{_did}", 'devis', _did)
+                    except Exception: pass
                 try: update_visit_proforma(vid, _refs[0], _sum_ttc, session['user_id'])
                 except Exception: pass
                 flash(f"✅ {len(_refs)} proformas créés depuis la visite : {', '.join(_refs)} "
@@ -12006,6 +12065,8 @@ def visite_convert_to_devis(vid):
                 did, ref, total_ttc = _make_proforma(items, objet_base, main_oeuvre, petites_fourn,
                                                       remise_pct_raw, request.form.get('remise', 0))
                 try: update_visit_proforma(vid, ref, total_ttc, session['user_id'])
+                except Exception: pass
+                try: _attach_client_doc(client_id, _client_name, 'proforma', f"Proforma {ref}", f"/devis/preview/{did}", 'devis', did)
                 except Exception: pass
                 flash(f"✅ Proforma {ref} créé depuis la visite ({total_ttc:,.0f} XOF)", "success")
                 return redirect(f'/devis/edit/{did}')
@@ -12426,7 +12487,15 @@ def devis_new():
                            {'total_ht': total_ht, 'main_oeuvre': main_oeuvre, 'remise': remise_glob})
         # v181 : traçabilité
         _proforma_log(did, 'Création', f"{request.form.get('doc_type','devis')} — {total_ttc:,.0f} F TTC")
-        
+        # v216 : ranger le devis/proforma dans les pièces jointes du client (lien daté)
+        try:
+            _dt = request.form.get('doc_type', 'devis')
+            _cat = 'proforma' if _dt == 'proforma' else 'devis'
+            _lbl = 'Proforma' if _dt == 'proforma' else 'Devis'
+            _attach_client_doc(client_id, request.form.get('client_name',''), _cat,
+                               f"{_lbl} {ref}", f"/devis/preview/{did}", 'devis', did)
+        except Exception: pass
+
         user = get_user_by_id(session['user_id'])
         log_activity(session['user_id'], user['full_name'] if user else '?',
                     'Devis', f"{ref} créé pour {request.form.get('client_name', '')}" + (f" (TVA {tva_rate:.0f}%)" if tva_active else ""), request.remote_addr)
