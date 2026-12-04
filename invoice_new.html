@@ -5,7 +5,9 @@
         <div class="form-group"><label>Client *</label>
             <input type="text" id="cliSearch" onkeyup="filterCli()" placeholder="🔍 Rechercher un client..." style="width:100%;padding:7px;border:1.5px solid #1A7A6D;border-radius:6px;margin-bottom:5px;font-size:13px">
             <select name="client_id" id="cliSel" onchange="var o=this.options[this.selectedIndex];document.getElementById('cn').value=o.getAttribute('data-name')||o.text||''"><option value="">—</option>{% for c in clients %}<option value="{{ c.id }}" data-name="{{ c.name }}">{{ c.name }}</option>{% endfor %}</select></div>
-        <div class="form-group"><label>Nom client</label><input type="text" name="client_name" id="cn" required></div>
+        <div class="form-group"><label>Nom client</label>
+            <input type="text" name="client_name" id="cn" list="cliNames" required placeholder="Tapez pour voir les propositions…" oninput="syncCliId()">
+            <datalist id="cliNames">{% for c in clients %}<option value="{{ c.name }}">{% endfor %}</datalist></div>
     </div>
     <div class="form-group"><label>Objet *</label><input type="text" name="objet" required placeholder="Installation vidéosurveillance..."></div>
 
@@ -46,6 +48,7 @@
 </form></div></div>
 <script>
 function filterCli(){var q=(document.getElementById('cliSearch').value||'').toLowerCase();var s=document.getElementById('cliSel');for(var i=0;i<s.options.length;i++){var o=s.options[i];if(!o.value)continue;o.style.display=(o.text.toLowerCase().indexOf(q)>=0)?'':'none';}}
+function syncCliId(){var nm=(document.getElementById('cn').value||'').trim().toLowerCase();var s=document.getElementById('cliSel');for(var i=0;i<s.options.length;i++){if((s.options[i].getAttribute('data-name')||'').trim().toLowerCase()===nm){s.value=s.options[i].value;return;}}}
 function fillPrix(inp){
     var val=inp.value;var opts=document.querySelectorAll('#artCat option');
     for(var k=0;k<opts.length;k++){

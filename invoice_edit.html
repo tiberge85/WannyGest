@@ -5,7 +5,8 @@
         <div class="form-group"><label>Client</label>
             <input type="text" id="cliSearch" onkeyup="filterCli()" placeholder="🔍 Rechercher un client..." style="width:100%;padding:7px;border:1.5px solid #1A7A6D;border-radius:6px;margin-bottom:5px;font-size:13px">
             <select id="cliSel" onchange="var o=this.options[this.selectedIndex];if(o.getAttribute('data-name'))document.getElementById('cn').value=o.getAttribute('data-name')"><option value="">— (garder le nom actuel) —</option>{% for c in clients %}<option value="{{ c.id }}" data-name="{{ c.name }}">{{ c.name }}</option>{% endfor %}</select>
-            <input type="text" name="client_name" id="cn" value="{{ inv.client_name or '' }}" required style="width:100%;margin-top:5px;padding:8px;border:1.5px solid #ddd;border-radius:6px"></div>
+            <input type="text" name="client_name" id="cn" list="cliNames" value="{{ inv.client_name or '' }}" required placeholder="Tapez pour voir les propositions…" style="width:100%;margin-top:5px;padding:8px;border:1.5px solid #ddd;border-radius:6px">
+            <datalist id="cliNames">{% for c in clients %}<option value="{{ c.name }}">{% endfor %}</datalist></div>
         <div class="form-group"><label>Objet</label><input type="text" name="objet" value="{{ inv.objet or '' }}" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:6px"></div>
     </div>
 
