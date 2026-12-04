@@ -58,9 +58,11 @@
     {% if inv_items %}
     <table style="width:100%;font-size:12px;margin-bottom:12px"><thead><tr style="background:#1A7A6D;color:#fff"><th>Désignation</th><th>Qté</th><th style="text-align:right">P.U</th><th style="text-align:right">Total</th></tr></thead>
     <tbody>{% for it in inv_items %}<tr style="{% if loop.index is divisibleby 2 %}background:#f8faf9{% endif %}">
-    <td>{{ it.designation or it.get('name','') }}</td><td>{{ it.qty or it.get('quantity',1) }}</td>
-    <td style="text-align:right">{{ '{:,.0f}'.format(it.get('price',0)) }}</td>
-    <td style="text-align:right;font-weight:600">{{ '{:,.0f}'.format(it.get('total', it.get('price',0) * it.get('qty', it.get('quantity',1)))) }}</td>
+    {% set _pu = it.get('prix', it.get('price', 0))|float %}
+    {% set _q = (it.qty if it.qty is not none else it.get('quantity',1))|float %}
+    <td>{{ it.designation or it.get('name','') }}{% if it.detail %}<br><span style="color:#888;font-size:10px">{{ it.detail }}</span>{% endif %}</td><td>{{ _q|int }}</td>
+    <td style="text-align:right">{{ '{:,.0f}'.format(_pu) }}</td>
+    <td style="text-align:right;font-weight:600">{{ '{:,.0f}'.format(it.get('total') or (_pu * _q)) }}</td>
     </tr>{% endfor %}</tbody></table>
     {% endif %}
     <div style="display:flex;justify-content:flex-end;gap:20px;padding:12px;background:#f0f4f8;border-radius:8px;font-size:13px">
