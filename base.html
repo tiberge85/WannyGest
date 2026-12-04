@@ -248,6 +248,35 @@
     </style>
 </head>
 <body class="{% if page == 'recrutement' %}recrut-theme{% endif %}">
+{% if xmas_mode %}
+<!-- 🎄 Flocons de neige (jusqu'au 25 décembre) -->
+<div id="xmasSnow" aria-hidden="true" style="position:fixed;inset:0;pointer-events:none;z-index:9998;overflow:hidden"></div>
+<style>
+@keyframes xmasFall{0%{transform:translateY(-10vh) translateX(0) rotate(0deg);opacity:0}10%{opacity:.9}100%{transform:translateY(110vh) translateX(40px) rotate(360deg);opacity:.2}}
+.xflake{position:absolute;top:-5vh;color:#fff;text-shadow:0 0 3px rgba(0,0,0,.15);user-select:none;will-change:transform}
+</style>
+<script>
+(function(){
+  try{
+    var box=document.getElementById('xmasSnow');if(!box)return;
+    var flakes=['❄','❅','❆','•'];
+    var N=window.innerWidth<600?18:40;
+    for(var i=0;i<N;i++){
+      var s=document.createElement('div');s.className='xflake';
+      s.textContent=flakes[Math.floor(Math.random()*flakes.length)];
+      var size=(Math.random()*14+8);
+      s.style.left=(Math.random()*100)+'vw';
+      s.style.fontSize=size+'px';
+      s.style.opacity=(Math.random()*0.6+0.3);
+      var dur=(Math.random()*8+7);
+      s.style.animation='xmasFall '+dur+'s linear infinite';
+      s.style.animationDelay=(-Math.random()*dur)+'s';
+      box.appendChild(s);
+    }
+  }catch(e){}
+})();
+</script>
+{% endif %}
     <button class="mobile-toggle" onclick="document.querySelector('.sidebar').classList.toggle('open');document.querySelector('.mobile-overlay').classList.toggle('open')">☰</button>
     <div class="mobile-overlay" onclick="document.querySelector('.sidebar').classList.remove('open');this.classList.remove('open')"></div>
     {% if current_user %}
@@ -978,7 +1007,18 @@
         {% if messages %}{% for category, message in messages %}
         <div class="flash {{ category }}">{{ message }}</div>
         {% endfor %}{% endif %}{% endwith %}
-        
+
+        {% if xmas_mode %}
+        <div style="background:linear-gradient(135deg,#0b3d2e 0%,#145a32 50%,#7b1113 100%);border-radius:12px;padding:10px 16px;margin-bottom:10px;display:flex;align-items:center;gap:12px;color:#fff;box-shadow:0 3px 14px rgba(0,0,0,0.12);flex-wrap:wrap">
+            <div style="font-size:26px">🎄</div>
+            <div style="flex:1;min-width:160px">
+                <div style="font-weight:800;font-size:15px">Joyeux Noël{% if current_user %}, {{ current_user.full_name.split(' ')[0] }}{% endif %} ! 🎅</div>
+                <div style="font-size:11px;opacity:.9">Toute l'équipe RAMYA vous souhaite de belles fêtes de fin d'année. ✨❄️</div>
+            </div>
+            <div style="font-size:22px">🎁</div>
+        </div>
+        {% endif %}
+
         {% if weekly_champion %}
         <div id="championBanner" style="background:linear-gradient(135deg,#1a1a2e 0%,#16213e 40%,#0f3460 100%);border-radius:14px;padding:14px 18px;margin-bottom:8px;display:flex;align-items:center;gap:14px;position:relative;overflow:hidden;box-shadow:0 4px 20px rgba(0,0,0,0.15);flex-wrap:wrap">
             <div style="position:absolute;top:-20px;right:-10px;font-size:80px;opacity:0.08;transform:rotate(15deg)">🏆</div>

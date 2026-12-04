@@ -35,11 +35,17 @@
             <p>Accédez à votre espace de travail</p>
         </div>
         <div class="login-body">
+            {% if xmas_mode %}
+            <div style="background:linear-gradient(135deg,#0b3d2e,#145a32 55%,#7b1113);color:#fff;border-radius:10px;padding:10px 14px;margin-bottom:12px;text-align:center">
+                <div style="font-size:15px;font-weight:800">🎄 Joyeux Noël ! 🎅</div>
+                <div style="font-size:11px;opacity:.92;margin-top:2px">RAMYA vous souhaite de belles fêtes de fin d'année ✨❄️</div>
+            </div>
+            {% endif %}
             {% with messages = get_flashed_messages(with_categories=true) %}
             {% if messages %}{% for cat, msg in messages %}
             <div class="flash {{ cat }}">{{ msg }}</div>
             {% endfor %}{% endif %}{% endwith %}
-            
+
             <form method="post" action="/login">
                 {% if agences and agences|length > 1 %}
                 <div class="form-group">
@@ -67,5 +73,16 @@
             </div>
         </div>
     </div>
+{% if xmas_mode %}
+<div id="xmasSnow" aria-hidden="true" style="position:fixed;inset:0;pointer-events:none;z-index:1;overflow:hidden"></div>
+<style>
+@keyframes xmasFall{0%{transform:translateY(-10vh) translateX(0) rotate(0deg);opacity:0}10%{opacity:.9}100%{transform:translateY(110vh) translateX(40px) rotate(360deg);opacity:.2}}
+.xflake{position:absolute;top:-5vh;color:#fff;text-shadow:0 0 4px rgba(0,0,0,.25);user-select:none;will-change:transform}
+.login-card{position:relative;z-index:2}
+</style>
+<script>
+(function(){try{var box=document.getElementById('xmasSnow');if(!box)return;var f=['❄','❅','❆','•'];var N=window.innerWidth<600?18:40;for(var i=0;i<N;i++){var s=document.createElement('div');s.className='xflake';s.textContent=f[Math.floor(Math.random()*f.length)];var sz=(Math.random()*14+8);s.style.left=(Math.random()*100)+'vw';s.style.fontSize=sz+'px';s.style.opacity=(Math.random()*0.6+0.3);var d=(Math.random()*8+7);s.style.animation='xmasFall '+d+'s linear infinite';s.style.animationDelay=(-Math.random()*d)+'s';box.appendChild(s);}}catch(e){}})();
+</script>
+{% endif %}
 </body>
 </html>

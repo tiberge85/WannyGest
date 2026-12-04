@@ -5711,6 +5711,12 @@ _CTX_TTL = 20  # secondes
 def inject_globals():
     """Injecte les variables globales dans tous les templates."""
     ctx = {'current_user': None, 'permissions': [], 'pending_count': 0, 'unread_messages': 0, 'caisse_pending': 0, 'weekly_champion': None, 'show_champion': True, 'active_tenders': [], 'pending_absences': 0}
+    # 🎄 Mode Noël : actif en décembre jusqu'au 25 inclus, puis s'arrête automatiquement.
+    try:
+        _xn = datetime.now()
+        ctx['xmas_mode'] = (_xn.month == 12 and _xn.day <= 25)
+    except Exception:
+        ctx['xmas_mode'] = False
     if 'user_id' in session:
         user = get_user_by_id(session['user_id'])
         if user:
