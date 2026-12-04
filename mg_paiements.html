@@ -47,11 +47,16 @@
         <input type="date" name="date" value="{{ today_str if today_str else '' }}" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:6px"></div>
     <div><label style="font-size:11px;color:#888;display:block">Échéance</label>
         <input type="date" name="date_echeance" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:6px"></div>
-    <div><label style="font-size:11px;color:#888;display:block">📁 Projet (optionnel)</label>
-        <select name="project_id" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:6px">
-            <option value="">— Aucun —</option>{% for pr in projets_list or [] %}<option value="{{ pr.id }}">{{ pr.reference or ('#' ~ pr.id) }} · {{ (pr.title or '')|truncate(28) }}</option>{% endfor %}</select></div>
+    <div><label style="font-size:11px;color:#888;display:block">📁 Projet *</label>
+        <select name="project_id" required title="Un projet est obligatoire" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:6px">
+            <option value="">— Choisir le projet —</option>{% for pr in projets_list or [] %}<option value="{{ pr.id }}">{{ pr.reference or ('#' ~ pr.id) }} · {{ (pr.title or '')|truncate(28) }}</option>{% endfor %}</select></div>
     <button type="submit" class="btn btn-sm" style="background:#1565c0;color:#fff">+ Ajouter l'achat</button>
 </form>
+{% if not projets_list %}
+<p style="font-size:12px;color:#b8561f;background:#fff3e0;border:1px solid #ffe0b2;border-radius:6px;padding:8px 10px;margin-top:10px">⚠️ Aucun projet disponible. Le rattachement à un projet est obligatoire — demandez aux commerciaux de <strong>créer le projet</strong> avant d'enregistrer l'achat.</p>
+{% else %}
+<p style="font-size:11px;color:#888;margin-top:8px">💡 Chaque achat doit être rattaché à un projet. Si le projet n'existe pas encore, demandez aux commerciaux de le créer.</p>
+{% endif %}
 </div></div>
 
 <!-- Enregistrer un paiement -->
@@ -102,10 +107,17 @@
     <input type="text" id="paySearch" onkeyup="filterPay()" placeholder="🔍 Rechercher..." style="padding:8px 12px;border:1.5px solid #ddd;border-radius:8px;font-size:13px;min-width:220px">
 </div><div class="card-body" style="padding:0">
 {% if paiements %}
+{% set _mois = {'01':'Janvier','02':'Février','03':'Mars','04':'Avril','05':'Mai','06':'Juin','07':'Juillet','08':'Août','09':'Septembre','10':'Octobre','11':'Novembre','12':'Décembre'} %}
+{% set _ns = namespace(cur='', total=0) %}
 <div class="table-wrap"><table>
     <thead><tr><th>Date</th><th>Fournisseur</th><th>Facture / Achat</th><th style="text-align:right">Montant</th><th>Mode</th><th>Référence</th></tr></thead>
     <tbody>
     {% for pm in paiements %}
+    {% set _m = (pm.date or '')[:7] %}
+    {% if _m != _ns.cur %}
+    {% set _ns.cur = _m %}
+    <tr class="month-sep"><td colspan="6" style="background:#eef3f7;font-weight:800;color:#1a3a5c;padding:8px 10px;font-size:13px">📅 {{ _mois.get(_m[5:7], _m[5:7]) }} {{ _m[:4] }}</td></tr>
+    {% endif %}
     <tr class="pay-row" data-s="{{ ((pm.fournisseur_name or '') ~ ' ' ~ (pm.achat_desc or '') ~ ' ' ~ (pm.reference or ''))|lower }}">
         <td style="font-size:11px">{{ pm.date or '—' }}</td>
         <td><strong>{{ pm.fournisseur_name or '—' }}</strong></td>
@@ -135,6 +147,6 @@ function _showInfo(){
 }
 function onPick(){var r=_payReste();var m=document.getElementById('pay_montant');m.max=r;var isTotal=document.querySelector('input[name=pay_type]:checked').value==='total';if(isTotal){m.value=r;}else if(!m.value||parseInt(m.value)>r){m.value=r;}_showInfo();}
 function onPayType(){var isTotal=document.querySelector('input[name=pay_type]:checked').value==='total';var m=document.getElementById('pay_montant');var r=_payReste();if(isTotal){m.value=r;}else{m.focus();m.select();}}
-function filterPay(){var q=(document.getElementById('paySearch').value||'').toLowerCase();document.querySelectorAll('.pay-row').forEach(function(r){r.style.display=(!q||(r.getAttribute('data-s')||'').indexOf(q)>=0)?'':'none';});}
+function filterPay(){var q=(document.getElementById('paySearch').value||'').toLowerCase();document.querySelectorAll('.pay-row').forEach(function(r){r.style.display=(!q||(r.getAttribute('data-s')||'').indexOf(q)>=0)?'':'none';});document.querySelectorAll('.month-sep').forEach(function(r){r.style.display=q?'none':'';});}
 </script>
 {% endblock %}

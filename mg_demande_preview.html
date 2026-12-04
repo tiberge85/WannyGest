@@ -156,6 +156,24 @@
             <td style="padding:8px;color:#666">Département / Service</td>
             <td style="padding:8px">{{ demande.department or '-' }}</td>
         </tr>
+        {% if demande.type_travaux %}
+        <tr style="border-bottom:1px solid #eee">
+            <td style="padding:8px;color:#666">🏗️ Type de travaux</td>
+            <td style="padding:8px"><strong>{% if demande.type_travaux == 'entretien' %}🔧 Travaux d'entretien{% elif demande.type_travaux == 'depannage' %}⚡ Dépannage{% elif demande.type_travaux == 'projet_neuf' %}🏗️ Projet neuf{% else %}{{ demande.type_travaux }}{% endif %}</strong></td>
+        </tr>
+        {% endif %}
+        {% if demande.intervention_ref %}
+        <tr style="border-bottom:1px solid #eee">
+            <td style="padding:8px;color:#666">🔧 Fiche d'intervention</td>
+            <td style="padding:8px"><a href="/interventions/{{ demande.intervention_id }}/fiche" target="_blank" style="color:#1565c0;font-weight:600">{{ demande.intervention_ref }}</a></td>
+        </tr>
+        {% endif %}
+        {% if demande.project_reference %}
+        <tr style="border-bottom:1px solid #eee">
+            <td style="padding:8px;color:#666">📁 Projet</td>
+            <td style="padding:8px"><a href="/projects/{{ demande.project_id }}" target="_blank" style="color:#1565c0;font-weight:600">📁 {{ demande.project_reference }}</a></td>
+        </tr>
+        {% endif %}
         <tr style="border-bottom:1px solid #eee">
             <td style="padding:8px;color:#666">🏬 Fournisseur</td>
             <td style="padding:8px">{% if demande.fournisseur_name or demande.fournisseur %}<strong>{{ demande.fournisseur_name or demande.fournisseur }}</strong>{% else %}<span style="color:#999">— à définir</span>{% endif %}</td>

@@ -41921,8 +41921,28 @@ def mg_demandes():
     # — avant on lisait achats_fournisseurs (vide) → les nouveaux fournisseurs n'apparaissaient pas.
     fournisseurs = [dict(r) for r in conn.execute(
         "SELECT id, nom AS name FROM suppliers WHERE COALESCE(is_active,1)=1 ORDER BY nom").fetchall()]
+    # v223 : colonnes type de travaux + liens intervention/projet
+    try:
+        _dc = [r['name'] for r in conn.execute("PRAGMA table_info(achats_demandes)").fetchall()]
+        for _c, _t in (('type_travaux','TEXT'),('intervention_id','INTEGER'),('intervention_ref','TEXT'),
+                       ('project_id','INTEGER'),('project_reference','TEXT')):
+            if _c not in _dc: conn.execute(f"ALTER TABLE achats_demandes ADD COLUMN {_c} {_t}")
+        conn.commit()
+    except Exception: pass
+    # interventions (entretien/dépannage) + projets (projet neuf) pour le rattachement
+    try:
+        interventions_list = [dict(r) for r in conn.execute(
+            "SELECT id, reference, title, type, client_name, scheduled_date FROM interventions "
+            "ORDER BY COALESCE(scheduled_date, created_at) DESC LIMIT 300").fetchall()]
+    except Exception: interventions_list = []
+    try:
+        projets_list = [dict(r) for r in conn.execute(
+            "SELECT id, reference, title FROM wf_projects ORDER BY created_at DESC").fetchall()]
+    except Exception: projets_list = []
     conn.close()
-    return render_template('mg_demandes.html', demandes=demandes, current_statut=statut, fournisseurs=fournisseurs, counts=counts)
+    return render_template('mg_demandes.html', demandes=demandes, current_statut=statut,
+                           fournisseurs=fournisseurs, counts=counts,
+                           interventions_list=interventions_list, projets_list=projets_list)
 
 
 @app.route('/mg/demandes/add', methods=['POST'])
@@ -41957,11 +41977,54 @@ def mg_demandes_add():
     fournisseur_id = int(fourn_raw) if fourn_raw.isdigit() else None
     site_name = (request.form.get('site_name', '') or '').strip()
 
+    # v223 : type de travaux + rattachement intervention (entretien/dépannage) OU projet (projet neuf)
+    type_travaux = (request.form.get('type_travaux', '') or '').strip()
+    if type_travaux not in ('entretien', 'depannage', 'projet_neuf'):
+        type_travaux = 'entretien'
     conn = _gdb()
+    # colonnes (idempotent)
+    try:
+        _dc = [r['name'] for r in conn.execute("PRAGMA table_info(achats_demandes)").fetchall()]
+        for _c, _t in (('type_travaux','TEXT'),('intervention_id','INTEGER'),('intervention_ref','TEXT'),
+                       ('project_id','INTEGER'),('project_reference','TEXT')):
+            if _c not in _dc: conn.execute(f"ALTER TABLE achats_demandes ADD COLUMN {_c} {_t}")
+        conn.commit()
+    except Exception: pass
+    intervention_id = None; intervention_ref = None
+    project_id = None; project_reference = None
+    if type_travaux in ('entretien', 'depannage'):
+        _iv = (request.form.get('intervention_id', '') or '').strip()
+        if _iv.isdigit():
+            try:
+                _r = conn.execute("SELECT reference, title FROM interventions WHERE id=?", (int(_iv),)).fetchone()
+                if _r:
+                    intervention_id = int(_iv)
+                    intervention_ref = _r['reference'] or _r['title'] or ('#'+_iv)
+            except Exception: pass
+    elif type_travaux == 'projet_neuf':
+        _pj = (request.form.get('project_id', '') or '').strip()
+        if not _pj.isdigit():
+            conn.close()
+            flash("⚠️ Projet neuf : le rattachement à un projet est obligatoire. Si le projet n'existe pas encore, créez-le d'abord (demandez aux commerciaux), puis reprenez la demande.", "error")
+            return redirect('/mg/demandes')
+        try:
+            _r = conn.execute("SELECT reference, title FROM wf_projects WHERE id=?", (int(_pj),)).fetchone()
+            if not _r:
+                conn.close()
+                flash("⚠️ Projet introuvable. Créez d'abord le projet avant de poursuivre la demande.", "error")
+                return redirect('/mg/demandes')
+            project_id = int(_pj)
+            project_reference = _r['reference'] or _r['title'] or ('#'+_pj)
+        except Exception:
+            conn.close()
+            flash("⚠️ Erreur de rattachement au projet.", "error")
+            return redirect('/mg/demandes')
+
     cur = conn.execute("""INSERT INTO achats_demandes
         (reference, date, department, requested_by, description, urgency, status, notes,
-         approved_by, approved_at, compta_montant_estime, fournisseur_id, site_name, created_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))""",
+         approved_by, approved_at, compta_montant_estime, fournisseur_id, site_name,
+         type_travaux, intervention_id, intervention_ref, project_id, project_reference, created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))""",
         (ref,
          request.form.get('date', datetime.now().strftime('%Y-%m-%d')),
          request.form.get('department', ''),
@@ -41970,7 +42033,8 @@ def mg_demandes_add():
          request.form.get('urgency', 'normale'),
          initial_status,
          request.form.get('notes', ''),
-         approved_by, approved_at, montant_estime, fournisseur_id, site_name))
+         approved_by, approved_at, montant_estime, fournisseur_id, site_name,
+         type_travaux, intervention_id, intervention_ref, project_id, project_reference))
     did = cur.lastrowid
     
     # v110 : Insérer les items du formulaire (s'il y en a)
@@ -44083,6 +44147,10 @@ def mg_paiements_achat_add():
     desc = request.form.get('description', '').strip()
     if not sid or montant <= 0 or not desc:
         flash("⚠️ Fournisseur, description et montant requis.", "error")
+        return redirect('/mg/paiements')
+    # v222 : rattachement à un projet OBLIGATOIRE
+    if not (request.form.get('project_id', '') or '').strip().isdigit():
+        flash("⚠️ Le rattachement à un projet est obligatoire. Si le projet n'existe pas, demandez aux commerciaux de le créer avant d'enregistrer l'achat.", "error")
         return redirect('/mg/paiements')
     conn = _gdb()
     # v220 : rattachement au projet

@@ -83,6 +83,33 @@
     <div class="form-group"><label>Date</label><input type="date" name="date" value="{{ now }}"></div>
     <div class="form-group"><label>Département / Service</label><input type="text" name="department" placeholder="Ex: IT, Logistique..."></div>
 </div>
+<!-- v223 : Type de travaux + rattachement -->
+<div class="form-group" style="padding:10px;background:#f0f7f6;border:1.5px solid #cfe3e0;border-radius:8px">
+    <label style="font-weight:700;color:#1A7A6D">🏗️ Type de travaux concernés *</label>
+    <select name="type_travaux" id="dmType" required onchange="dmTypeToggle()" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:6px">
+        <option value="entretien">🔧 Travaux d'entretien</option>
+        <option value="depannage">⚡ Dépannage</option>
+        <option value="projet_neuf">🏗️ Projet neuf</option>
+    </select>
+    <!-- entretien / dépannage → fiche d'intervention -->
+    <div id="dmInterWrap" style="margin-top:10px">
+        <label style="font-size:12px;color:#555">🔧 Fiche d'intervention concernée <span style="font-size:10px;color:#888">(rattachée pour le suivi comptable)</span></label>
+        <select name="intervention_id" id="dmInter" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:6px">
+            <option value="">— Choisir une intervention —</option>
+            {% for iv in interventions_list or [] %}<option value="{{ iv.id }}">{{ iv.reference or ('#' ~ iv.id) }} · {{ (iv.title or '')|truncate(30) }}{% if iv.client_name %} — {{ iv.client_name }}{% endif %}{% if iv.scheduled_date %} ({{ iv.scheduled_date }}){% endif %}</option>{% endfor %}
+        </select>
+    </div>
+    <!-- projet neuf → projet obligatoire -->
+    <div id="dmProjWrap" style="margin-top:10px;display:none">
+        <label style="font-size:12px;color:#555">📁 Projet concerné * <span style="font-size:10px;color:#888">(obligatoire pour un projet neuf)</span></label>
+        <select name="project_id" id="dmProj" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:6px">
+            <option value="">— Choisir le projet —</option>
+            {% for pr in projets_list or [] %}<option value="{{ pr.id }}">{{ pr.reference or ('#' ~ pr.id) }} · {{ (pr.title or '')|truncate(30) }}</option>{% endfor %}
+        </select>
+        {% if not projets_list %}<p style="font-size:11px;color:#b8561f;background:#fff3e0;border:1px solid #ffe0b2;border-radius:6px;padding:6px 8px;margin-top:6px">⚠️ Aucun projet. Créez-le d'abord (demandez aux commerciaux) avant de poursuivre la demande.</p>
+        {% else %}<p style="font-size:11px;color:#888;margin-top:4px">Si le projet n'existe pas encore, créez-le d'abord avant de poursuivre.</p>{% endif %}
+    </div>
+</div>
 <div class="form-row">
     <div class="form-group"><label>Fournisseur <span style="font-size:10px;color:#888">(optionnel)</span></label>
         <div style="position:relative">
@@ -153,6 +180,21 @@
 </div>
 </form></div></div>
 <script>
+function dmTypeToggle(){
+    var t=document.getElementById('dmType').value;
+    var iw=document.getElementById('dmInterWrap');
+    var pw=document.getElementById('dmProjWrap');
+    var proj=document.getElementById('dmProj');
+    var inter=document.getElementById('dmInter');
+    if(t==='projet_neuf'){
+        pw.style.display='block'; iw.style.display='none';
+        if(proj) proj.required=true; if(inter){inter.required=false;inter.value='';}
+    } else {
+        pw.style.display='none'; iw.style.display='block';
+        if(proj){proj.required=false;proj.value='';} if(inter) inter.required=false;
+    }
+}
+document.addEventListener('DOMContentLoaded', function(){ try{ dmTypeToggle(); }catch(e){} });
 function addDMItem(){
     var tb=document.getElementById('dmItemsBody');
     var tr=document.createElement('tr');
