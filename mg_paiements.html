@@ -116,9 +116,9 @@
     {% set _m = (pm.date or '')[:7] %}
     {% if _m != _ns.cur %}
     {% set _ns.cur = _m %}
-    <tr class="month-sep"><td colspan="6" style="background:#eef3f7;font-weight:800;color:#1a3a5c;padding:8px 10px;font-size:13px">📅 {{ _mois.get(_m[5:7], _m[5:7]) }} {{ _m[:4] }}</td></tr>
+    <tr class="month-sep" data-m="{{ _m }}" onclick="toggleMonth('{{ _m }}')" style="cursor:pointer"><td colspan="6" style="background:#eef3f7;font-weight:800;color:#1a3a5c;padding:8px 10px;font-size:13px"><span class="month-arrow" id="arr-{{ _m }}">▶</span> 📅 {{ _mois.get(_m[5:7], _m[5:7]) }} {{ _m[:4] }} <span style="font-weight:400;color:#888;font-size:11px">(cliquer pour afficher/masquer)</span></td></tr>
     {% endif %}
-    <tr class="pay-row" data-s="{{ ((pm.fournisseur_name or '') ~ ' ' ~ (pm.achat_desc or '') ~ ' ' ~ (pm.reference or ''))|lower }}">
+    <tr class="pay-row" data-m="{{ _m }}" data-s="{{ ((pm.fournisseur_name or '') ~ ' ' ~ (pm.achat_desc or '') ~ ' ' ~ (pm.reference or ''))|lower }}">
         <td style="font-size:11px">{{ pm.date or '—' }}</td>
         <td><strong>{{ pm.fournisseur_name or '—' }}</strong></td>
         <td style="font-size:12px"><a href="/fournisseurs/{{ pm.supplier_id }}" style="color:#1565c0">{{ pm.achat_desc|truncate(38) }}</a></td>
@@ -147,6 +147,31 @@ function _showInfo(){
 }
 function onPick(){var r=_payReste();var m=document.getElementById('pay_montant');m.max=r;var isTotal=document.querySelector('input[name=pay_type]:checked').value==='total';if(isTotal){m.value=r;}else if(!m.value||parseInt(m.value)>r){m.value=r;}_showInfo();}
 function onPayType(){var isTotal=document.querySelector('input[name=pay_type]:checked').value==='total';var m=document.getElementById('pay_montant');var r=_payReste();if(isTotal){m.value=r;}else{m.focus();m.select();}}
-function filterPay(){var q=(document.getElementById('paySearch').value||'').toLowerCase();document.querySelectorAll('.pay-row').forEach(function(r){r.style.display=(!q||(r.getAttribute('data-s')||'').indexOf(q)>=0)?'':'none';});document.querySelectorAll('.month-sep').forEach(function(r){r.style.display=q?'none':'';});}
+var _collapsed={};
+function toggleMonth(m){_collapsed[m]=!_collapsed[m];_applyMonth(m);}
+function _applyMonth(m){
+    var open=!_collapsed[m];
+    document.querySelectorAll('.pay-row[data-m="'+m+'"]').forEach(function(r){r.style.display=open?'':'none';});
+    var a=document.getElementById('arr-'+m); if(a) a.textContent=open?'▼':'▶';
+}
+function filterPay(){
+    var q=(document.getElementById('paySearch').value||'').toLowerCase();
+    if(q){
+        // en recherche : afficher toutes les lignes correspondantes, masquer les en-têtes de mois
+        document.querySelectorAll('.pay-row').forEach(function(r){r.style.display=((r.getAttribute('data-s')||'').indexOf(q)>=0)?'':'none';});
+        document.querySelectorAll('.month-sep').forEach(function(r){r.style.display='none';});
+    } else {
+        // hors recherche : réafficher les en-têtes et appliquer l'état replié/déplié
+        document.querySelectorAll('.month-sep').forEach(function(r){r.style.display='';});
+        document.querySelectorAll('.month-sep').forEach(function(r){_applyMonth(r.getAttribute('data-m'));});
+    }
+}
+// Au chargement : replier tous les mois sauf le plus récent (le premier)
+document.addEventListener('DOMContentLoaded', function(){
+    try{
+        var seps=document.querySelectorAll('.month-sep'); var first=true;
+        seps.forEach(function(r){var m=r.getAttribute('data-m');_collapsed[m]=!first;first=false;_applyMonth(m);});
+    }catch(e){}
+});
 </script>
 {% endblock %}

@@ -19534,6 +19534,38 @@ def compta_caisse_detail(cid):
     return render_template('extra_pages.html', page='caisse_detail', caisse=caisse, operations=operations,
         period=period, other_caisses=other_caisses, banks=banks)
 
+@app.route('/comptabilite/operation-ref/<path:ref>')
+@login_required
+def operation_ref_resolve(ref):
+    """v229 : résout une référence d'opération (PAY/DM/OV/CE) vers sa fiche d'origine,
+    pour savoir à quoi une opération de caisse a servi."""
+    ref = (ref or '').strip()
+    conn = _gdb()
+    try:
+        if ref.startswith('PAY-'):
+            r = conn.execute("SELECT purchase_id FROM supplier_payments WHERE reference=? ORDER BY id DESC LIMIT 1", (ref,)).fetchone()
+            if r and r['purchase_id']:
+                conn.close(); return redirect(f"/fournisseurs/purchase/{r['purchase_id']}")
+            # fallback : mg_paiements (ancien système) → fiche fournisseur
+            try:
+                r2 = conn.execute("SELECT fournisseur_id FROM mg_paiements WHERE reference=? ORDER BY id DESC LIMIT 1", (ref,)).fetchone()
+                if r2 and r2['fournisseur_id']:
+                    conn.close(); return redirect(f"/fournisseurs/{r2['fournisseur_id']}")
+            except Exception: pass
+        elif ref.startswith('DM-'):
+            r = conn.execute("SELECT id FROM achats_demandes WHERE reference=? ORDER BY id DESC LIMIT 1", (ref,)).fetchone()
+            if r:
+                conn.close(); return redirect(f"/mg/demandes/{r['id']}/preview")
+        elif ref.startswith('OV-'):
+            conn.close(); return redirect("/ordres-virement")
+        elif ref.startswith('CE-'):
+            conn.close(); return redirect("/caisse-sortie?tab=entrees")
+    except Exception:
+        pass
+    conn.close()
+    flash(f"Aucune fiche détaillée trouvée pour la référence {ref}.", "warning")
+    return redirect(request.referrer or '/comptabilite/caisses')
+
 @app.route('/comptabilite/caisses/<int:cid>/operation', methods=['POST'])
 @permission_required('comptabilite_edit')
 def compta_caisse_operation(cid):
@@ -44173,7 +44205,8 @@ def mg_paiements_supplier_add():
         flash("⚠️ Choisissez une facture et un montant valide.", "error")
         return redirect('/mg/paiements')
     conn = _gdb()
-    pr = conn.execute("""SELECT sp.supplier_id, sp.contract_id, s.nom AS fournisseur_name
+    pr = conn.execute("""SELECT sp.supplier_id, sp.contract_id, sp.description AS achat_desc,
+               COALESCE(sp.project_reference,'') AS achat_projet, s.nom AS fournisseur_name
         FROM supplier_purchases sp JOIN suppliers s ON s.id = sp.supplier_id WHERE sp.id=?""", (pid,)).fetchone()
     if not pr:
         conn.close(); flash("Facture introuvable", "error"); return redirect('/mg/paiements')
@@ -44189,7 +44222,10 @@ def mg_paiements_supplier_add():
         return redirect('/mg/paiements')
     user = get_user_by_id(session['user_id']); user_name = user['full_name'] if user else 'MG'
     ref = (request.form.get('reference', '') or '').strip() or f"PAY-{datetime.now().strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(2).upper()}"
+    # v228 : libellé traçable — qui + pour quel achat + quel projet
     libelle = f"Paiement fournisseur {pr['fournisseur_name']}"
+    if pr.get('achat_desc'): libelle += f" — {pr['achat_desc'][:50]}"
+    if pr.get('achat_projet'): libelle += f" [projet {pr['achat_projet']}]"
     ok, label = _debit_fournisseur_wallet(conn, kind, wid, montant, libelle, ref, session['user_id'], user_name, pr['supplier_id'])
     if not ok:
         conn.close(); flash("⚠️ Compte à débiter introuvable.", "error"); return redirect('/mg/paiements')
