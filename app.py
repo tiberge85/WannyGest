@@ -52257,3 +52257,407 @@ def visa_bancaire_docx(did):
     out = _io.BytesIO(); d.save(out); out.seek(0)
     return send_file(out, as_attachment=True, download_name=f"Dossier_Pret_{row.get('reference','')}.docx",
                      mimetype='application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+
+
+# ==================== WANNYGEST FINANCEMENT / DOSSIERS DE CRÉDIT (v233 — phase 2+3 : fondations + questionnaire dynamique) ====================
+# Module d'ingénierie financière : 9 types de crédit, questionnaire dynamique par type,
+# saisie manuelle + pré-remplissage identité (branchement compta = phase ultérieure).
+# Génération documentaire PDF/Word/Excel et moteur financier complet = phases suivantes.
+
+FIN_STATUTS = [
+    ('brouillon', 'Brouillon'),
+    ('a_completer', 'Informations à compléter'),
+    ('docs_manquants', 'Documents manquants'),
+    ('en_analyse', 'En cours d\'analyse'),
+    ('attente_validation', 'En attente de validation'),
+    ('pret', 'Prêt à générer'),
+    ('finalise', 'Finalisé'),
+    ('depose', 'Déposé auprès de la banque'),
+    ('en_etude', 'En étude bancaire'),
+    ('accorde', 'Accordé'),
+    ('refuse', 'Refusé'),
+    ('abandonne', 'Abandonné'),
+]
+FIN_STATUT_LABELS = dict(FIN_STATUTS)
+
+# --- Champs communs (réutilisés par tous les types) ---
+# Chaque champ : (name, label, type, placeholder, required, options)
+def _f(n, l, t='text', ph='', req=False, opts=None):
+    return {'n': n, 'l': l, 't': t, 'ph': ph, 'req': req, 'opts': opts or []}
+
+_FIN_SEC_ENTREPRISE = ('1️⃣ Informations générales de l\'entreprise', [
+    _f('company_name', 'Raison sociale', 'text', '', True),
+    _f('forme_juridique', 'Forme juridique', 'text', 'SARL, SA...'),
+    _f('capital', 'Capital social (FCFA)', 'number'),
+    _f('secteur', 'Secteur d\'activité', 'text'),
+    _f('rccm', 'RCCM', 'text'),
+    _f('ncc', 'NCC / Compte contribuable', 'text'),
+    _f('cnps', 'N° CNPS', 'text'),
+    _f('siege', 'Siège social', 'text'),
+    _f('dirigeant_nom', 'Dirigeant (nom)', 'text'),
+    _f('dirigeant_fonction', 'Fonction', 'text', 'Directeur Général'),
+    _f('tel', 'Téléphone', 'text'),
+    _f('email', 'Email', 'text'),
+])
+
+_FIN_SEC_DEMANDE = ('2️⃣ Identification du financement', [
+    _f('montant', '💰 Montant sollicité (FCFA)', 'number', '', True),
+    _f('objet', 'Objet / utilisation du financement', 'textarea', '', True),
+    _f('duree_mois', 'Durée de remboursement (mois)', 'number', '', True),
+    _f('taux_annuel', 'Taux annuel (%) si connu', 'number', 'Ex : 9'),
+    _f('differe_mois', 'Différé (mois)', 'number', '0'),
+    _f('apport', 'Apport personnel (FCFA)', 'number'),
+    _f('banque_nom', 'Banque destinataire', 'text', 'BICICI, SGBCI, NSIA...'),
+    _f('banque_agence', 'Agence', 'text'),
+    _f('directeur_nom', 'Directeur de la banque (pour la lettre)', 'text', 'Laisser vide → « Monsieur le Directeur »'),
+    _f('date_demande', 'Date de la demande', 'date'),
+    _f('lieu', 'Lieu (lettre & signature)', 'text', 'Abidjan'),
+])
+
+_FIN_SEC_FINANCE = ('4️⃣ Situation comptable et financière', [
+    _f('ca_n', 'Chiffre d\'affaires (année en cours)', 'number'),
+    _f('ca_n1', 'CA année N-1', 'number'),
+    _f('ca_n2', 'CA année N-2', 'number'),
+    _f('resultat_net', 'Résultat net', 'number'),
+    _f('tresorerie', 'Trésorerie disponible', 'number'),
+    _f('total_creances', 'Créances clients', 'number'),
+    _f('total_dettes', 'Dettes fournisseurs', 'number'),
+    _f('revenus_mensuels', 'Revenus mensuels moyens', 'number'),
+    _f('charges_mensuelles', 'Charges mensuelles moyennes', 'number'),
+    _f('finance_autres', 'Autres informations financières', 'textarea'),
+])
+
+_FIN_SEC_BANCAIRE = ('5️⃣ Situation bancaire et endettement', [
+    _f('banques_actuelles', 'Banques / comptes actuels', 'textarea'),
+    _f('encours_credits', 'Encours de crédits en cours (FCFA)', 'number'),
+    _f('mensualites_en_cours', 'Mensualités déjà en cours (FCFA/mois)', 'number'),
+    _f('incidents', 'Incidents de paiement éventuels', 'textarea'),
+])
+
+_FIN_SEC_PREVISIONS = ('6️⃣ Prévisions financières', [
+    _f('ca_previsionnel', 'CA prévisionnel (12 mois, FCFA)', 'number'),
+    _f('charges_previsionnelles', 'Charges prévisionnelles (12 mois, FCFA)', 'number'),
+    _f('hypotheses', 'Hypothèses retenues', 'textarea'),
+])
+
+# --- Configuration des 9 types de crédit ---
+# specific = section « 3️⃣ Informations spécifiques au projet » propre au type
+FIN_CREDIT_TYPES = {
+    'auto': {
+        'label': 'Crédit automobile', 'icon': '🚗',
+        'desc': 'Acquisition de véhicules professionnels.',
+        'specific': [
+            _f('vehicule_type', 'Type de véhicule', 'text'),
+            _f('marque_modele', 'Marque et modèle', 'text'),
+            _f('prix_acquisition', 'Prix d\'acquisition (FCFA)', 'number'),
+            _f('fournisseur', 'Fournisseur / concessionnaire', 'text'),
+            _f('frais_annexes', 'Frais annexes (FCFA)', 'number'),
+            _f('assurance', 'Assurance', 'text'),
+            _f('usage_pro', 'Usage professionnel', 'textarea'),
+            _f('justification_eco', 'Justification économique de l\'acquisition', 'textarea'),
+        ],
+        'documents': ['Facture pro forma / devis du véhicule', 'Carte grise (si occasion)', 'Pièce du dirigeant', 'États financiers'],
+        'livrables': ['Lettre de demande', 'Présentation du projet automobile', 'Plan de financement', 'Tableau d\'amortissement', 'Prévisionnel', 'Capacité de remboursement', 'Analyse des garanties', 'Dossier bancaire complet'],
+    },
+    'immo': {
+        'label': 'Crédit immobilier professionnel', 'icon': '🏢',
+        'desc': 'Acquisition, construction ou aménagement d\'un bien immobilier professionnel.',
+        'specific': [
+            _f('nature_projet', 'Nature du projet', 'select', '', False, ['Acquisition', 'Construction', 'Aménagement']),
+            _f('localisation', 'Localisation', 'text'),
+            _f('bien_concerne', 'Terrain / bâtiment concerné', 'text'),
+            _f('prix_acquisition', 'Prix d\'acquisition (FCFA)', 'number'),
+            _f('devis_construction', 'Devis de construction (FCFA)', 'number'),
+            _f('frais_notaire', 'Frais de notaire (FCFA)', 'number'),
+            _f('frais_enregistrement', 'Frais d\'enregistrement (FCFA)', 'number'),
+            _f('docs_fonciers', 'Documents fonciers disponibles', 'textarea'),
+        ],
+        'documents': ['Titre foncier / ACD / attestation', 'Devis de construction', 'Plan architectural', 'États financiers', 'Facture du bien'],
+        'livrables': ['Présentation du projet immobilier', 'Étude de faisabilité financière', 'Plan de financement immobilier', 'Prévisionnel des décaissements', 'Analyse de rentabilité', 'Capacité de remboursement', 'Analyse des garanties immobilières', 'Dossier bancaire immobilier'],
+    },
+    'invest': {
+        'label': 'Crédit d\'investissement', 'icon': '📈',
+        'desc': 'Développement et investissements de l\'entreprise.',
+        'specific': [
+            _f('nature_invest', 'Nature de l\'investissement', 'text'),
+            _f('objectifs', 'Objectifs', 'textarea'),
+            _f('cout_global', 'Coût global (FCFA)', 'number'),
+            _f('fournisseurs', 'Fournisseurs', 'text'),
+            _f('roi_attendu', 'Retour sur investissement attendu', 'text'),
+            _f('impact_activite', 'Impact sur l\'activité', 'textarea'),
+        ],
+        'documents': ['Devis fournisseurs', 'Étude de marché', 'États financiers', 'Business plan'],
+        'livrables': ['Étude d\'investissement', 'Analyse de rentabilité (VAN, TRI, ROI)', 'Plan de financement', 'Prévisions financières', 'Analyse des risques', 'Capacité de remboursement', 'Dossier bancaire'],
+    },
+    'materiel': {
+        'label': 'Crédit d\'acquisition de matériel et d\'équipements', 'icon': '🖥️',
+        'desc': 'Achat de matériels informatiques, industriels, techniques ou professionnels.',
+        'specific': [
+            _f('designation', 'Désignation des équipements', 'textarea'),
+            _f('quantites', 'Quantités', 'text'),
+            _f('prix_unitaires', 'Prix unitaires (FCFA)', 'text'),
+            _f('fournisseurs', 'Fournisseurs', 'text'),
+            _f('duree_vie', 'Durée de vie estimée', 'text'),
+            _f('gains_productivite', 'Gains de productivité attendus', 'textarea'),
+        ],
+        'documents': ['Devis / facture pro forma des équipements', 'Fiches techniques', 'États financiers'],
+        'livrables': ['Présentation technique du matériel', 'Justification de l\'acquisition', 'Plan d\'investissement', 'Plan de financement', 'Analyse de rentabilité', 'Prévisionnel', 'Dossier de crédit'],
+    },
+    'treso': {
+        'label': 'Crédit de trésorerie', 'icon': '💧',
+        'desc': 'Besoins ponctuels de liquidités et financement du cycle d\'exploitation.',
+        'specific': [
+            _f('besoin_treso', 'Besoin de trésorerie (FCFA)', 'number'),
+            _f('motif', 'Motif de la demande', 'textarea'),
+            _f('delais_paiement', 'Délais de paiement clients/fournisseurs', 'text'),
+            _f('bfr', 'Besoin en fonds de roulement estimé (FCFA)', 'number'),
+            _f('previsions_encaissement', 'Prévisions d\'encaissement', 'textarea'),
+            _f('sources_remboursement', 'Sources de remboursement', 'textarea'),
+        ],
+        'documents': ['Balance clients / fournisseurs', 'Relevés bancaires', 'États financiers', 'Plan de trésorerie'],
+        'livrables': ['Diagnostic de trésorerie', 'Analyse du BFR', 'Plan de trésorerie', 'Prévisions encaissement/décaissement', 'Plan de remboursement', 'Analyse des risques', 'Dossier de financement'],
+    },
+    'fonct': {
+        'label': 'Crédit de fonctionnement', 'icon': '⚙️',
+        'desc': 'Soutien de l\'activité courante et des besoins d\'exploitation.',
+        'specific': [
+            _f('activites', 'Activités concernées', 'textarea'),
+            _f('besoins_operationnels', 'Besoins opérationnels', 'textarea'),
+            _f('charges_exploitation', 'Charges d\'exploitation (FCFA)', 'number'),
+            _f('cycle_exploitation', 'Cycle d\'exploitation', 'text'),
+            _f('besoins_fournisseurs', 'Besoins fournisseurs', 'textarea'),
+            _f('previsions_commerciales', 'Prévisions commerciales', 'textarea'),
+        ],
+        'documents': ['États financiers', 'Carnet de commandes', 'Relevés bancaires'],
+        'livrables': ['Diagnostic d\'exploitation', 'Analyse du cycle d\'activité', 'Plan de financement', 'Prévisionnel de trésorerie', 'Analyse de remboursement', 'Dossier bancaire'],
+    },
+    'acquis': {
+        'label': 'Crédit d\'acquisition d\'entreprise', 'icon': '🤝',
+        'desc': 'Rachat total ou partiel d\'une entreprise ou d\'un fonds de commerce.',
+        'specific': [
+            _f('entreprise_cible', 'Entreprise cible', 'text'),
+            _f('prix_cession', 'Prix de cession (FCFA)', 'number'),
+            _f('etats_financiers_cible', 'États financiers de la cible', 'textarea'),
+            _f('evaluation_actifs', 'Évaluation des actifs (FCFA)', 'number'),
+            _f('dettes_engagements', 'Dettes et engagements (FCFA)', 'number'),
+            _f('rentabilite_historique', 'Rentabilité historique', 'textarea'),
+            _f('synergies', 'Synergies attendues', 'textarea'),
+        ],
+        'documents': ['États financiers de la cible (3 ans)', 'Protocole / lettre d\'intention', 'Évaluation des actifs', 'Due diligence'],
+        'livrables': ['Analyse financière de la cible', 'Évaluation économique', 'Étude de faisabilité', 'Plan de financement', 'Prévisionnel consolidé', 'Analyse des risques', 'Capacité de remboursement'],
+    },
+    'marche': {
+        'label': 'Crédit de financement de marché ou de contrat', 'icon': '📑',
+        'desc': 'Financement de l\'exécution de marchés, contrats, commandes ou prestations.',
+        'specific': [
+            _f('client_ordre', 'Client / donneur d\'ordre', 'text'),
+            _f('nature_marche', 'Nature du marché', 'textarea'),
+            _f('montant_contrat', 'Montant du contrat (FCFA)', 'number'),
+            _f('duree_execution', 'Durée d\'exécution', 'text'),
+            _f('depenses_prev', 'Dépenses prévisionnelles (FCFA)', 'number'),
+            _f('calendrier_paiements', 'Calendrier des paiements', 'textarea'),
+            _f('conditions_reglement', 'Conditions de règlement', 'text'),
+        ],
+        'documents': ['Bon de commande / contrat / marché', 'Ordre de service', 'Budget d\'exécution', 'États financiers'],
+        'livrables': ['Analyse du contrat', 'Budget d\'exécution', 'Plan de trésorerie du marché', 'Besoin de financement', 'Prévision de marge', 'Analyse du risque de paiement', 'Dossier bancaire'],
+    },
+    'autre': {
+        'label': 'Autre financement', 'icon': '➕',
+        'desc': 'Catégorie personnalisable pour tout autre type de crédit.',
+        'specific': [
+            _f('type_libre', 'Type de financement', 'text'),
+            _f('description_libre', 'Description détaillée', 'textarea'),
+        ],
+        'documents': ['Selon la nature du financement'],
+        'livrables': ['Lettre de demande', 'Plan de financement', 'Capacité de remboursement', 'Dossier bancaire'],
+    },
+}
+FIN_TYPE_ORDER = ['auto', 'immo', 'invest', 'materiel', 'treso', 'fonct', 'acquis', 'marche', 'autre']
+
+def _fin_sections(ctype):
+    """Construit la liste ordonnée des sections (étapes) du questionnaire pour un type de crédit."""
+    cfg = FIN_CREDIT_TYPES.get(ctype, FIN_CREDIT_TYPES['autre'])
+    specific = ('3️⃣ Informations spécifiques au projet', cfg['specific'])
+    return [_FIN_SEC_ENTREPRISE, _FIN_SEC_DEMANDE, specific,
+            _FIN_SEC_FINANCE, _FIN_SEC_BANCAIRE, _FIN_SEC_PREVISIONS]
+
+def _fin_all_field_names(ctype):
+    names = []
+    for _title, fields in _fin_sections(ctype):
+        for f in fields:
+            names.append(f['n'])
+    return names
+
+def _fin_sections_with_values(ctype, data):
+    out = []
+    for title, fields in _fin_sections(ctype):
+        ff = []
+        for f in fields:
+            g = dict(f); g['val'] = data.get(f['n'], '')
+            ff.append(g)
+        out.append({'title': title, 'fields': ff})
+    return out
+
+def _ensure_fin_tables(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS fin_dossiers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, reference TEXT, credit_type TEXT,
+        titre TEXT, statut TEXT DEFAULT 'brouillon', montant REAL DEFAULT 0,
+        objet TEXT, banque_nom TEXT, data_json TEXT,
+        created_by INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS fin_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, dossier_id INTEGER, type TEXT,
+        detail TEXT, user_id INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS fin_documents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, dossier_id INTEGER, nom TEXT,
+        categorie TEXT, chemin TEXT, taille INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    conn.commit()
+
+def _fin_event(conn, dossier_id, etype, detail=''):
+    try:
+        conn.execute("INSERT INTO fin_events (dossier_id, type, detail, user_id, created_at) VALUES (?,?,?,?,?)",
+                     (dossier_id, etype, detail, session.get('user_id'), datetime.now().isoformat()))
+    except Exception:
+        pass
+
+def _fin_collect_form(ctype):
+    data = {}
+    for n in _fin_all_field_names(ctype):
+        data[n] = (request.form.get(n, '') or '').strip()
+    # garanties dynamiques (mêmes champs que Visa Bancaire)
+    gt = request.form.getlist('garantie_type[]')
+    gv = request.form.getlist('garantie_valeur[]')
+    gd = request.form.getlist('garantie_desc[]')
+    garanties = []
+    for i, t in enumerate(gt):
+        t = (t or '').strip()
+        vv = (gv[i] if i < len(gv) else '').strip()
+        dd = (gd[i] if i < len(gd) else '').strip()
+        if t or vv or dd:
+            garanties.append({'type': t, 'valeur': vv, 'desc': dd})
+    data['garanties'] = garanties
+    return data
+
+def _fin_prefill(ctype):
+    p = get_doc_params()
+    data = {n: '' for n in _fin_all_field_names(ctype)}
+    data['company_name'] = p.get('company_name', '')
+    data['rccm'] = p.get('company_rccm', '')
+    data['ncc'] = p.get('company_ncc', '')
+    data['siege'] = p.get('company_address', '')
+    data['tel'] = p.get('company_phone', '')
+    data['email'] = p.get('company_email', '')
+    data['date_demande'] = datetime.now().strftime('%Y-%m-%d')
+    data['lieu'] = 'Abidjan'
+    data['garanties'] = []
+    return data
+
+def _fin_load(did):
+    conn = _gdb(); _ensure_fin_tables(conn)
+    row = conn.execute("SELECT * FROM fin_dossiers WHERE id=?", (did,)).fetchone()
+    conn.close()
+    if not row:
+        return None, None
+    row = dict(row)
+    try:
+        data = json.loads(row.get('data_json') or '{}')
+    except Exception:
+        data = {}
+    data.setdefault('garanties', [])
+    return row, data
+
+@app.route('/financement')
+@permission_required_any('financement', 'comptabilite', 'compta_pro', 'admin')
+def financement_dashboard():
+    conn = _gdb(); _ensure_fin_tables(conn)
+    rows = [dict(r) for r in conn.execute(
+        "SELECT d.*, u.full_name AS auteur FROM fin_dossiers d LEFT JOIN users u ON u.id=d.created_by "
+        "ORDER BY d.id DESC").fetchall()]
+    conn.close()
+    stats = {
+        'total': len(rows),
+        'en_cours': sum(1 for r in rows if r.get('statut') not in ('finalise', 'depose', 'accorde', 'refuse', 'abandonne')),
+        'finalises': sum(1 for r in rows if r.get('statut') in ('finalise', 'depose', 'accorde')),
+        'montant_total': sum(_visa_num(r.get('montant')) for r in rows),
+        'accordes': sum(_visa_num(r.get('montant')) for r in rows if r.get('statut') == 'accorde'),
+    }
+    par_type = {}
+    for r in rows:
+        k = r.get('credit_type') or 'autre'
+        par_type[k] = par_type.get(k, 0) + 1
+    return render_template('financement.html', page='financement', mode='dashboard',
+                           dossiers=rows, stats=stats, par_type=par_type,
+                           types=FIN_CREDIT_TYPES, type_order=FIN_TYPE_ORDER,
+                           statut_labels=FIN_STATUT_LABELS, fmt=_visa_fmt)
+
+@app.route('/financement/nouveau')
+@permission_required_any('financement', 'comptabilite', 'compta_pro', 'admin')
+def financement_nouveau():
+    return render_template('financement.html', page='financement', mode='picker',
+                           types=FIN_CREDIT_TYPES, type_order=FIN_TYPE_ORDER)
+
+@app.route('/financement/nouveau/<ctype>')
+@permission_required_any('financement', 'comptabilite', 'compta_pro', 'admin')
+def financement_nouveau_type(ctype):
+    if ctype not in FIN_CREDIT_TYPES:
+        flash("Type de financement inconnu", "error"); return redirect('/financement/nouveau')
+    data = _fin_prefill(ctype)
+    cfg = FIN_CREDIT_TYPES[ctype]
+    return render_template('financement.html', page='financement', mode='form', dossier=None,
+                           ctype=ctype, cfg=cfg, sections=_fin_sections_with_values(ctype, data),
+                           data=data, statuts=FIN_STATUTS)
+
+@app.route('/financement/<int:did>')
+@permission_required_any('financement', 'comptabilite', 'compta_pro', 'admin')
+def financement_view(did):
+    row, data = _fin_load(did)
+    if not row:
+        flash("Dossier introuvable", "error"); return redirect('/financement')
+    ctype = row.get('credit_type') or 'autre'
+    cfg = FIN_CREDIT_TYPES.get(ctype, FIN_CREDIT_TYPES['autre'])
+    return render_template('financement.html', page='financement', mode='form', dossier=row,
+                           ctype=ctype, cfg=cfg, sections=_fin_sections_with_values(ctype, data),
+                           data=data, statuts=FIN_STATUTS)
+
+@app.route('/financement/save', methods=['POST'])
+@app.route('/financement/<int:did>/save', methods=['POST'])
+@permission_required_any('financement', 'comptabilite', 'compta_pro', 'admin')
+def financement_save(did=None):
+    ctype = (request.form.get('credit_type', '') or 'autre').strip()
+    if ctype not in FIN_CREDIT_TYPES:
+        ctype = 'autre'
+    data = _fin_collect_form(ctype)
+    statut = (request.form.get('statut', '') or 'brouillon').strip()
+    if statut not in FIN_STATUT_LABELS:
+        statut = 'brouillon'
+    titre = (request.form.get('titre', '') or '').strip()
+    conn = _gdb(); _ensure_fin_tables(conn)
+    montant = _visa_num(data.get('montant'))
+    objet = data.get('objet', '')
+    banque = data.get('banque_nom', '')
+    payload = json.dumps(data, ensure_ascii=False)
+    now = datetime.now().isoformat()
+    if did:
+        conn.execute("UPDATE fin_dossiers SET credit_type=?, titre=?, statut=?, montant=?, objet=?, banque_nom=?, data_json=?, updated_at=? WHERE id=?",
+                     (ctype, titre, statut, montant, objet, banque, payload, now, did))
+        _fin_event(conn, did, 'update', 'Dossier mis à jour — statut : ' + FIN_STATUT_LABELS.get(statut, statut))
+        conn.commit(); conn.close()
+        flash("Dossier de financement mis à jour", "success")
+        return redirect('/financement/' + str(did))
+    ref = 'FIN-' + ctype.upper() + '-' + datetime.now().strftime('%Y%m%d%H%M%S')
+    cur = conn.execute("INSERT INTO fin_dossiers (reference, credit_type, titre, statut, montant, objet, banque_nom, data_json, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (ref, ctype, titre, statut, montant, objet, banque, payload, session.get('user_id'), now))
+    nid = cur.lastrowid
+    _fin_event(conn, nid, 'create', 'Création du dossier (' + FIN_CREDIT_TYPES[ctype]['label'] + ')')
+    conn.commit(); conn.close()
+    flash("Dossier de financement " + ref + " créé", "success")
+    return redirect('/financement/' + str(nid))
+
+@app.route('/financement/<int:did>/delete', methods=['POST'])
+@permission_required_any('financement', 'comptabilite', 'compta_pro', 'admin')
+def financement_delete(did):
+    conn = _gdb(); _ensure_fin_tables(conn)
+    conn.execute("DELETE FROM fin_dossiers WHERE id=?", (did,))
+    conn.execute("DELETE FROM fin_events WHERE dossier_id=?", (did,))
+    conn.commit(); conn.close()
+    flash("Dossier supprimé", "success")
+    return redirect('/financement')

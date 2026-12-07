@@ -1,0 +1,141 @@
+{% extends "base.html" %}{% block title %}WannyGest - Financements & Crédits{% endblock %}{% block content %}
+
+{% if mode == 'dashboard' %}
+{# ===================== TABLEAU DE BORD ===================== #}
+<div class="page-header"><h1>💼 Financements & Crédits</h1>
+    <a href="/financement/nouveau" class="btn btn-primary btn-sm">+ Nouveau dossier de financement</a>
+</div>
+<div style="font-size:12px;color:#888;margin-bottom:14px">Montez des dossiers de demande de crédit professionnels, adaptés à chaque type de financement, puis générez-les pour la banque.</div>
+
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px">
+    <div class="card"><div class="card-body" style="text-align:center">
+        <div style="font-size:24px;font-weight:800;color:#1a3a5c">{{ stats.total }}</div>
+        <div style="font-size:11px;color:#888">Dossiers</div></div></div>
+    <div class="card"><div class="card-body" style="text-align:center">
+        <div style="font-size:24px;font-weight:800;color:#e67e22">{{ stats.en_cours }}</div>
+        <div style="font-size:11px;color:#888">En cours</div></div></div>
+    <div class="card"><div class="card-body" style="text-align:center">
+        <div style="font-size:24px;font-weight:800;color:#1A7A6D">{{ stats.finalises }}</div>
+        <div style="font-size:11px;color:#888">Finalisés / déposés</div></div></div>
+    <div class="card"><div class="card-body" style="text-align:center">
+        <div style="font-size:18px;font-weight:800;color:#1565c0">{{ fmt(stats.montant_total) }} F</div>
+        <div style="font-size:11px;color:#888">Montant sollicité</div></div></div>
+    <div class="card"><div class="card-body" style="text-align:center">
+        <div style="font-size:18px;font-weight:800;color:#2e7d32">{{ fmt(stats.accordes) }} F</div>
+        <div style="font-size:11px;color:#888">Accordé</div></div></div>
+</div>
+
+<div class="card"><div class="card-body" style="padding:0">
+{% if dossiers %}
+<div class="table-wrap"><table>
+<thead><tr><th>Réf</th><th>Type</th><th>Objet</th><th style="text-align:right">Montant</th><th>Banque</th><th>Statut</th><th>Créé par</th><th>Actions</th></tr></thead>
+<tbody>{% for d in dossiers %}<tr>
+<td><strong>{{ d.reference }}</strong><div style="font-size:10px;color:#aaa">{{ (d.created_at or '')[:10] }}</div></td>
+<td style="font-size:12px">{{ types.get(d.credit_type, {}).get('icon','') }} {{ types.get(d.credit_type, {}).get('label', d.credit_type) }}</td>
+<td style="font-size:12px">{{ (d.objet or '—')[:38] }}</td>
+<td style="text-align:right;font-weight:700">{{ fmt(d.montant or 0) }} F</td>
+<td style="font-size:12px">{{ d.banque_nom or '—' }}</td>
+<td><span style="font-size:10px;background:#eef2f7;border-radius:10px;padding:2px 8px;white-space:nowrap">{{ statut_labels.get(d.statut, d.statut) }}</span></td>
+<td style="font-size:11px">{{ d.auteur or '—' }}</td>
+<td style="white-space:nowrap">
+    <a href="/financement/{{ d.id }}" class="btn btn-sm btn-outline" style="font-size:9px" title="Ouvrir / Modifier">✏️</a>
+    <form method="post" action="/financement/{{ d.id }}/delete" style="display:inline" onsubmit="return confirm('Supprimer ce dossier de financement ?')">
+        <button type="submit" class="btn btn-sm" style="background:#fde8e8;color:#c53030;font-size:9px">🗑️</button></form>
+</td></tr>{% endfor %}</tbody></table></div>
+{% else %}<p style="text-align:center;color:#999;padding:30px">Aucun dossier. Cliquez sur « + Nouveau dossier de financement » pour commencer.</p>{% endif %}
+</div></div>
+
+{% elif mode == 'picker' %}
+{# ===================== CHOIX DU TYPE DE CRÉDIT ===================== #}
+<div class="page-header"><h1>Nouveau dossier — choisissez le type de financement</h1>
+    <a href="/financement" class="btn btn-outline btn-sm">← Retour</a>
+</div>
+<div style="font-size:12px;color:#888;margin-bottom:14px">Chaque type de crédit dispose de son propre questionnaire, de ses analyses et de ses documents. Sélectionnez la catégorie correspondant à votre besoin.</div>
+<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px">
+{% for k in type_order %}{% set t = types[k] %}
+<a href="/financement/nouveau/{{ k }}" class="card" style="text-decoration:none;color:inherit;transition:transform .1s" onmouseover="this.style.transform='translateY(-3px)'" onmouseout="this.style.transform=''">
+    <div class="card-body">
+        <div style="font-size:30px">{{ t.icon }}</div>
+        <div style="font-weight:700;color:#1a3a5c;margin:6px 0 4px">{{ t.label }}</div>
+        <div style="font-size:11px;color:#888;line-height:1.4">{{ t.desc }}</div>
+    </div>
+</a>
+{% endfor %}
+</div>
+
+{% else %}
+{# ===================== QUESTIONNAIRE (FORMULAIRE) ===================== #}
+<div class="page-header"><h1>{{ cfg.icon }} {% if dossier %}{{ dossier.reference }}{% else %}Nouveau — {{ cfg.label }}{% endif %}</h1>
+    <a href="/financement" class="btn btn-outline btn-sm">← Retour</a>
+</div>
+<div style="font-size:12px;color:#888;margin-bottom:10px"><strong>{{ cfg.label }}</strong> — {{ cfg.desc }}</div>
+
+<div class="card" style="margin-bottom:12px;background:#f7faf9"><div class="card-body" style="font-size:11px;color:#555">
+    <strong>📎 Pièces justificatives attendues :</strong> {{ cfg.documents|join(' · ') }}<br>
+    <strong style="color:#1A7A6D">📄 Documents qui seront générés :</strong> {{ cfg.livrables|join(' · ') }}
+    <div style="margin-top:6px;color:#999;font-style:italic">La génération des documents et les analyses financières complètes seront activées dans la prochaine étape du module.</div>
+</div></div>
+
+<form method="post" action="{% if dossier %}/financement/{{ dossier.id }}/save{% else %}/financement/save{% endif %}">
+<input type="hidden" name="credit_type" value="{{ ctype }}">
+
+<div class="card" style="margin-bottom:12px"><div class="card-body">
+    <div class="form-row">
+        <div class="form-group" style="flex:2"><label>Intitulé du dossier (libre)</label><input name="titre" value="{{ dossier.titre if dossier else '' }}" placeholder="Ex : Financement matériel informatique 2026"></div>
+        <div class="form-group"><label>Statut</label><select name="statut">
+            {% for sv, sl in statuts %}<option value="{{ sv }}" {% if dossier and dossier.statut == sv %}selected{% endif %}>{{ sl }}</option>{% endfor %}
+        </select></div>
+    </div>
+</div></div>
+
+{% for sec in sections %}
+<div class="card" style="margin-bottom:12px"><div class="card-header"><h3>{{ sec.title }}</h3></div><div class="card-body">
+    {% for f in sec.fields %}
+    <div class="form-group">
+        <label>{{ f.l }}{% if f.req %} *{% endif %}</label>
+        {% if f.t == 'textarea' %}
+        <textarea name="{{ f.n }}" rows="2" {% if f.req %}required{% endif %} style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:7px" placeholder="{{ f.ph }}">{{ f.val }}</textarea>
+        {% elif f.t == 'select' %}
+        <select name="{{ f.n }}"><option value="">—</option>{% for o in f.opts %}<option value="{{ o }}" {% if f.val == o %}selected{% endif %}>{{ o }}</option>{% endfor %}</select>
+        {% else %}
+        <input type="{{ 'number' if f.t == 'number' else ('date' if f.t == 'date' else 'text') }}" name="{{ f.n }}" value="{{ f.val }}" {% if f.req %}required{% endif %} placeholder="{{ f.ph }}">
+        {% endif %}
+    </div>
+    {% endfor %}
+</div></div>
+{% endfor %}
+
+<div class="card" style="margin-bottom:12px"><div class="card-header"><h3>7️⃣ Garanties proposées</h3>
+    <button type="button" class="btn btn-outline btn-sm" onclick="addGar()">+ Ajouter une garantie</button>
+</div><div class="card-body">
+    <div id="garList"></div>
+    <div style="font-size:11px;color:#888">Ex. : caution personnelle, nantissement de matériel, hypothèque, dépôt de garantie, caution bancaire...</div>
+</div></div>
+
+<div style="display:flex;gap:10px;margin-bottom:30px">
+    <a href="/financement" class="btn btn-outline">Annuler</a>
+    <button type="submit" class="btn btn-primary">💾 Enregistrer le dossier</button>
+</div>
+</form>
+
+<script id="garData" type="application/json">{{ (data.garanties or [])|tojson }}</script>
+<script>
+function garRow(t, v, dsc){
+    var row = document.createElement('div'); row.className='gar-row';
+    row.style.cssText='display:flex;gap:6px;align-items:flex-end;margin-bottom:6px;flex-wrap:wrap';
+    row.innerHTML =
+        '<div style="flex:2;min-width:140px"><label style="font-size:11px">Type</label><input name="garantie_type[]" value="'+(t||'').replace(/"/g,"&quot;")+'" placeholder="Caution, nantissement..." style="width:100%"></div>'
+      + '<div style="flex:1;min-width:110px"><label style="font-size:11px">Valeur estimée (F)</label><input type="number" name="garantie_valeur[]" value="'+(v||'')+'" style="width:100%"></div>'
+      + '<div style="flex:3;min-width:160px"><label style="font-size:11px">Description</label><input name="garantie_desc[]" value="'+(dsc||'').replace(/"/g,"&quot;")+'" style="width:100%"></div>'
+      + '<button type="button" onclick="this.parentNode.remove()" style="flex:0 0 auto;background:#fde8e8;color:#c0392b;border:none;border-radius:6px;padding:8px 10px;cursor:pointer;font-weight:700">×</button>';
+    document.getElementById('garList').appendChild(row);
+}
+function addGar(){ garRow('','',''); }
+(function(){
+    var g=[]; try{ g=JSON.parse(document.getElementById('garData').textContent||'[]'); }catch(e){}
+    if(g && g.length){ g.forEach(function(x){ garRow(x.type||'', x.valeur||'', x.desc||''); }); }
+    else { addGar(); }
+})();
+</script>
+{% endif %}
+{% endblock %}
