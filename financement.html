@@ -151,16 +151,33 @@
         <td style="font-size:12px"><strong>{{ doc.categorie }}</strong></td>
         <td style="font-size:12px"><a href="/{{ doc.chemin }}" target="_blank">{{ doc.nom }}</a></td>
         <td style="font-size:11px;color:#888">{{ (doc.created_at or '')[:16]|replace('T',' ') }}</td>
-        <td>
+        <td style="white-space:nowrap">
             <a href="/{{ doc.chemin }}" target="_blank" class="btn btn-sm" style="background:#e3f2fd;color:#1565c0;font-size:9px">👁️</a>
+            <button type="button" onclick="finAnalyze({{ dossier.id }},{{ doc.id }})" class="btn btn-sm" style="background:#ede7f6;color:#5e35b1;font-size:9px" title="Analyser (lecture auto)">🔍</button>
             <form method="post" action="/financement/{{ dossier.id }}/document/{{ doc.id }}/delete" style="display:inline" onsubmit="return confirm('Supprimer cette pièce ?')">
                 <button type="submit" class="btn btn-sm" style="background:#fde8e8;color:#c53030;font-size:9px">🗑️</button></form>
         </td></tr>{% endfor %}</tbody></table></div>
+    <div id="finAnalyzeOut" style="margin-top:10px"></div>
     {% else %}<p style="color:#999;font-size:12px">Aucune pièce jointe pour l'instant. Ajoutez les justificatifs attendus ci-dessus.</p>{% endif %}
 {% else %}
     <p style="color:#888;font-size:12px">💾 Enregistrez d'abord le dossier pour pouvoir y joindre des pièces justificatives.</p>
 {% endif %}
 </div></div>
+
+{# ---------- Assistant IA rédactionnel (phase 8) ---------- #}
+{% if dossier %}
+<div class="card" style="margin-bottom:30px;border:1px solid #d1c4e9"><div class="card-header" style="background:#f3edfb"><h3>✨ Assistant rédactionnel (IA)</h3></div><div class="card-body">
+    <div style="font-size:11px;color:#777;margin-bottom:10px">L'IA rédige à partir des chiffres de ce dossier (elle n'invente aucun montant). Nécessite une clé API configurée sur le serveur ; les données du dossier sont alors transmises au fournisseur du modèle.</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        <button type="button" class="btn btn-sm" style="background:#5e35b1;color:#fff" onclick="finAi({{ dossier.id }},'presentation')">✨ Rédiger la présentation</button>
+        <button type="button" class="btn btn-sm" style="background:#5e35b1;color:#fff" onclick="finAi({{ dossier.id }},'synthese')">✨ Synthèse pour le comité de crédit</button>
+        <button type="button" class="btn btn-sm" style="background:#7e57c2;color:#fff" onclick="finAi({{ dossier.id }},'coherence')">🔎 Contrôle de cohérence</button>
+    </div>
+    <div id="finAiStatus" style="font-size:11px;color:#5e35b1"></div>
+    <textarea id="finAiOut" rows="6" style="width:100%;padding:8px;border:1.5px solid #d1c4e9;border-radius:7px;margin-top:6px;display:none"></textarea>
+    <button type="button" id="finAiInsert" class="btn btn-sm btn-outline" style="margin-top:6px;display:none" onclick="finAiInsertToPresentation()">⬇️ Insérer dans le champ « Présentation / contexte »</button>
+</div></div>
+{% endif %}
 
 <script id="garData" type="application/json">{{ (data.garanties or [])|tojson }}</script>
 <script>
@@ -175,6 +192,35 @@ function garRow(t, v, dsc){
     document.getElementById('garList').appendChild(row);
 }
 function addGar(){ garRow('','',''); }
+function finAnalyze(did, docId){
+    var out = document.getElementById('finAnalyzeOut');
+    out.innerHTML = '<div style="font-size:12px;color:#5e35b1">⏳ Analyse en cours…</div>';
+    fetch('/financement/'+did+'/document/'+docId+'/analyze').then(function(r){return r.json();}).then(function(d){
+        if(!d || !d.ok){ out.innerHTML = '<div style="font-size:12px;color:#c53030">'+((d&&d.error)||'Analyse impossible')+'</div>'; return; }
+        var html = '<div style="background:#f6f3fb;border:1px solid #d1c4e9;border-radius:8px;padding:10px;font-size:12px">';
+        html += '<strong>Lecture automatique</strong> <span style="color:#888">('+d.method+')</span>';
+        if(d.note){ html += '<div style="color:#b26a00;margin:4px 0">⚠️ '+d.note+'</div>'; }
+        if(d.montants_fmt && d.montants_fmt.length){ html += '<div style="margin-top:6px"><strong>💰 Montants détectés :</strong> '+d.montants_fmt.map(function(x){return '<span style=\"background:#fff;border:1px solid #ddd;border-radius:10px;padding:1px 7px;margin:2px;display:inline-block\">'+x+' F</span>';}).join(' ')+'</div>'; }
+        if(d.dates && d.dates.length){ html += '<div style="margin-top:4px"><strong>📅 Dates détectées :</strong> '+d.dates.join(' · ')+'</div>'; }
+        if(d.excerpt){ html += '<details style="margin-top:6px"><summary style="cursor:pointer;color:#5e35b1">Voir le texte extrait</summary><pre style="white-space:pre-wrap;font-size:11px;color:#444;max-height:200px;overflow:auto">'+d.excerpt.replace(/</g,'&lt;')+'</pre></details>'; }
+        html += '<div style="margin-top:6px;color:#888;font-style:italic">Ces valeurs sont des suggestions à vérifier — reportez-les manuellement si elles sont correctes.</div></div>';
+        out.innerHTML = html;
+    }).catch(function(){ out.innerHTML = '<div style="font-size:12px;color:#c53030">Erreur lors de l\'analyse.</div>'; });
+}
+function finAi(did, task){
+    var st = document.getElementById('finAiStatus'), out = document.getElementById('finAiOut'), ins = document.getElementById('finAiInsert');
+    st.textContent = '⏳ Génération en cours (quelques secondes)…'; out.style.display='none'; ins.style.display='none';
+    fetch('/financement/'+did+'/ai/'+task, {method:'POST'}).then(function(r){return r.json();}).then(function(d){
+        if(!d || !d.ok){ st.textContent = ''; out.style.display='block'; out.value = (d&&d.error)||'Échec.'; out.style.borderColor='#e0b3b3'; return; }
+        st.textContent = '✅ Texte généré — relisez-le avant usage.';
+        out.style.display='block'; out.value = d.text; out.style.borderColor='#d1c4e9';
+        ins.style.display = (task==='presentation') ? 'inline-block' : 'none';
+    }).catch(function(){ st.textContent='Erreur lors de la génération.'; });
+}
+function finAiInsertToPresentation(){
+    var out = document.getElementById('finAiOut'); var el = document.querySelector('[name="presentation"]');
+    if(el){ el.value = out.value; el.style.background='#f6f3fb'; el.scrollIntoView({behavior:'smooth',block:'center'}); }
+}
 function finAutofill(){
     var msg = document.getElementById('finAutoMsg'); msg.textContent = '⏳ Récupération...';
     fetch('/financement/autofill').then(function(r){ return r.json(); }).then(function(d){
