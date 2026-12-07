@@ -51619,3 +51619,641 @@ def cron_alertes_retard():
     sent, total, err = _alertes_send(force=(request.args.get('force') == '1'))
     return jsonify({'envoye': bool(sent), 'total': total, 'erreur': err,
                     'destinataire': get_notif_config('alertes_retard_email', '') or ALERTES_RETARD_DEFAULT_EMAIL})
+
+
+# ==================== VISA BANCAIRE / DOSSIER DE PRÊT (v232 : page de garde + lettre + visa expert-comptable) ====================
+# Formulaire complet (saisie manuelle) -> document bancaire officiel en PDF et Word (.docx)
+# pour appuyer une demande de prêt bancaire.
+
+_VISA_FIELDS = [
+    # identité
+    'company_name','rccm','ncc','cnps','siege','secteur','forme_juridique','capital',
+    'dirigeant_nom','dirigeant_fonction','tel','email',
+    # banque
+    'banque_nom','banque_agence','banque_adresse','compte_numero','directeur_nom',
+    # demande de prêt
+    'montant','objet','duree_mois','taux_annuel','differe_mois','modalite','date_demande','lieu','presentation',
+    # situation financière
+    'ca_n','ca_n1','ca_n2','resultat_net','tresorerie','total_creances','total_dettes',
+    'charges_mensuelles','revenus_mensuels','finance_autres',
+]
+
+def _ensure_bank_loan_table(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS bank_loan_dossiers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, reference TEXT, montant REAL DEFAULT 0,
+        objet TEXT, banque_nom TEXT, data_json TEXT,
+        created_by INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT)""")
+    conn.commit()
+
+def _loan_schedule(montant, duree_mois, taux_annuel, differe_mois=0):
+    """Échéancier d'amortissement à mensualité constante (après un éventuel différé où l'on
+    ne paie que les intérêts). Retourne (lignes, total_interets, total_a_rembourser)."""
+    try:
+        montant = float(montant or 0); n = int(float(duree_mois or 0))
+        ta = float(taux_annuel or 0); dif = int(float(differe_mois or 0))
+    except Exception:
+        return [], 0, 0
+    if montant <= 0 or n <= 0:
+        return [], 0, 0
+    if dif < 0: dif = 0
+    if dif >= n: dif = n - 1
+    r = ta / 100.0 / 12.0
+    rows = []; balance = montant; total_interest = 0.0
+    npay = max(1, n - dif)
+    pay = (montant / npay) if r == 0 else (montant * r / (1 - (1 + r) ** (-npay)))
+    moisidx = 0
+    for _i in range(dif):
+        moisidx += 1; interest = balance * r; total_interest += interest
+        rows.append({'mois': moisidx, 'echeance': round(interest), 'interet': round(interest),
+                     'capital': 0, 'reste': round(balance)})
+    for i in range(npay):
+        moisidx += 1; interest = balance * r
+        if i == npay - 1:
+            principal = balance; pay_i = principal + interest
+        else:
+            principal = pay - interest; pay_i = pay
+        balance -= principal; total_interest += interest
+        rows.append({'mois': moisidx, 'echeance': round(pay_i), 'interet': round(interest),
+                     'capital': round(principal), 'reste': round(max(0, balance))})
+    return rows, round(total_interest), round(montant + total_interest)
+
+def _visa_collect_form():
+    data = {}
+    for f in _VISA_FIELDS:
+        data[f] = (request.form.get(f, '') or '').strip()
+    # garanties (lignes dynamiques)
+    gt = request.form.getlist('garantie_type[]')
+    gv = request.form.getlist('garantie_valeur[]')
+    gd = request.form.getlist('garantie_desc[]')
+    garanties = []
+    for i, t in enumerate(gt):
+        t = (t or '').strip()
+        vv = (gv[i] if i < len(gv) else '').strip()
+        dd = (gd[i] if i < len(gd) else '').strip()
+        if t or vv or dd:
+            garanties.append({'type': t, 'valeur': vv, 'desc': dd})
+    data['garanties'] = garanties
+    return data
+
+def _visa_num(v):
+    try: return float(str(v).replace(' ', '').replace(',', '.') or 0)
+    except Exception: return 0.0
+
+def _visa_fmt(v):
+    try: return '{:,.0f}'.format(float(v)).replace(',', ' ')
+    except Exception: return '0'
+
+@app.route('/comptabilite/visa-bancaire')
+@permission_required_any('comptabilite', 'compta_pro', 'admin')
+def visa_bancaire_list():
+    conn = _gdb(); _ensure_bank_loan_table(conn)
+    rows = [dict(r) for r in conn.execute(
+        "SELECT d.*, u.full_name AS auteur FROM bank_loan_dossiers d LEFT JOIN users u ON u.id=d.created_by "
+        "ORDER BY d.id DESC").fetchall()]
+    conn.close()
+    return render_template('visa_bancaire.html', page='visa_bancaire', mode='list', dossiers=rows)
+
+@app.route('/comptabilite/visa-bancaire/new', methods=['GET'])
+@permission_required_any('comptabilite', 'compta_pro', 'admin')
+def visa_bancaire_new():
+    # pré-remplir l'identité société (modifiable) ; chiffres laissés vides (saisie manuelle)
+    p = get_doc_params()
+    data = {f: '' for f in _VISA_FIELDS}
+    data['company_name'] = p.get('company_name', '')
+    data['rccm'] = p.get('company_rccm', '')
+    data['ncc'] = p.get('company_ncc', '')
+    data['siege'] = p.get('company_address', '')
+    data['tel'] = p.get('company_phone', '')
+    data['email'] = p.get('company_email', '')
+    data['date_demande'] = datetime.now().strftime('%Y-%m-%d')
+    data['garanties'] = []
+    return render_template('visa_bancaire.html', page='visa_bancaire', mode='form', dossier=None, data=data)
+
+@app.route('/comptabilite/visa-bancaire/<int:did>')
+@permission_required_any('comptabilite', 'compta_pro', 'admin')
+def visa_bancaire_view(did):
+    conn = _gdb(); _ensure_bank_loan_table(conn)
+    row = conn.execute("SELECT * FROM bank_loan_dossiers WHERE id=?", (did,)).fetchone()
+    conn.close()
+    if not row:
+        flash("Dossier introuvable", "error"); return redirect('/comptabilite/visa-bancaire')
+    row = dict(row)
+    try: data = json.loads(row.get('data_json') or '{}')
+    except Exception: data = {}
+    data.setdefault('garanties', [])
+    return render_template('visa_bancaire.html', page='visa_bancaire', mode='form', dossier=row, data=data)
+
+@app.route('/comptabilite/visa-bancaire/save', methods=['POST'])
+@app.route('/comptabilite/visa-bancaire/<int:did>/save', methods=['POST'])
+@permission_required_any('comptabilite', 'compta_pro', 'admin')
+def visa_bancaire_save(did=None):
+    data = _visa_collect_form()
+    conn = _gdb(); _ensure_bank_loan_table(conn)
+    montant = _visa_num(data.get('montant'))
+    objet = data.get('objet', '')
+    banque = data.get('banque_nom', '')
+    payload = json.dumps(data, ensure_ascii=False)
+    now = datetime.now().isoformat()
+    if did:
+        conn.execute("UPDATE bank_loan_dossiers SET montant=?, objet=?, banque_nom=?, data_json=?, updated_at=? WHERE id=?",
+                     (montant, objet, banque, payload, now, did))
+        conn.commit(); conn.close()
+        flash("Dossier de prêt mis à jour", "success")
+        return redirect(f'/comptabilite/visa-bancaire/{did}')
+    ref = f"PRET-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+    cur = conn.execute("INSERT INTO bank_loan_dossiers (reference, montant, objet, banque_nom, data_json, created_by, created_at) VALUES (?,?,?,?,?,?,?)",
+                       (ref, montant, objet, banque, payload, session.get('user_id'), now))
+    nid = cur.lastrowid
+    conn.commit(); conn.close()
+    flash(f"Dossier de prêt {ref} créé", "success")
+    return redirect(f'/comptabilite/visa-bancaire/{nid}')
+
+@app.route('/comptabilite/visa-bancaire/<int:did>/delete', methods=['POST'])
+@permission_required_any('comptabilite', 'compta_pro', 'admin')
+def visa_bancaire_delete(did):
+    conn = _gdb(); _ensure_bank_loan_table(conn)
+    conn.execute("DELETE FROM bank_loan_dossiers WHERE id=?", (did,))
+    conn.commit(); conn.close()
+    flash("Dossier supprimé", "success")
+    return redirect('/comptabilite/visa-bancaire')
+
+def _visa_load(did):
+    conn = _gdb(); _ensure_bank_loan_table(conn)
+    row = conn.execute("SELECT * FROM bank_loan_dossiers WHERE id=?", (did,)).fetchone()
+    conn.close()
+    if not row: return None, None
+    row = dict(row)
+    try: data = json.loads(row.get('data_json') or '{}')
+    except Exception: data = {}
+    data.setdefault('garanties', [])
+    return row, data
+
+@app.route('/comptabilite/visa-bancaire/<int:did>/pdf')
+@permission_required_any('comptabilite', 'compta_pro', 'admin')
+def visa_bancaire_pdf(did):
+    row, data = _visa_load(did)
+    if not row:
+        flash("Dossier introuvable", "error"); return redirect('/comptabilite/visa-bancaire')
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak, HRFlowable
+    from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_RIGHT
+    import io as _io
+    GREEN = colors.HexColor('#1A7A6D'); DARK = colors.HexColor('#1a3a5c')
+    out = _io.BytesIO()
+    doc = SimpleDocTemplate(out, pagesize=A4, leftMargin=16*mm, rightMargin=16*mm, topMargin=14*mm, bottomMargin=14*mm)
+    ss = getSampleStyleSheet()
+    h_title = ParagraphStyle('t', parent=ss['Title'], fontSize=16, textColor=DARK, spaceAfter=4)
+    h_sec = ParagraphStyle('s', parent=ss['Heading2'], fontSize=11, textColor=GREEN, spaceBefore=10, spaceAfter=4)
+    normal = ParagraphStyle('n', parent=ss['Normal'], fontSize=9.5, leading=13)
+    small = ParagraphStyle('sm', parent=ss['Normal'], fontSize=8, textColor=colors.HexColor('#666'))
+    just = ParagraphStyle('j', parent=normal, alignment=TA_JUSTIFY, spaceAfter=7)
+    cctr = ParagraphStyle('cc', parent=normal, alignment=TA_CENTER)
+    cright = ParagraphStyle('cr', parent=normal, alignment=TA_RIGHT)
+    story = []
+
+    _today = data.get('date_demande') or datetime.now().strftime('%Y-%m-%d')
+    _lieu = data.get('lieu') or 'Abidjan'
+    _montant_txt = _visa_fmt(_visa_num(data.get('montant'))) + ' FCFA'
+    _banque = data.get('banque_nom') or 'la banque'
+    _dir_nom = data.get('dirigeant_nom') or ''
+    _dir_fonc = data.get('dirigeant_fonction') or 'Directeur Général'
+    _societe = data.get('company_name') or 'RAMYA TECHNOLOGIE & INNOVATION'
+
+    # ===================== PAGE DE GARDE =====================
+    story.append(Spacer(1, 30))
+    story.append(Paragraph(_societe, ParagraphStyle('cvco', parent=cctr, fontSize=18, textColor=GREEN, fontName='Helvetica-Bold', spaceAfter=6)))
+    _cv_id = []
+    if data.get('forme_juridique'): _cv_id.append(data['forme_juridique'])
+    if data.get('capital'): _cv_id.append('Capital : ' + _visa_fmt(_visa_num(data['capital'])) + ' FCFA')
+    if data.get('rccm'): _cv_id.append('RCCM : ' + data['rccm'])
+    if data.get('ncc'): _cv_id.append('NCC : ' + data['ncc'])
+    if _cv_id:
+        story.append(Paragraph(' · '.join(_cv_id), ParagraphStyle('cvid', parent=cctr, fontSize=9, textColor=colors.HexColor('#666'))))
+    _cv_coord = [x for x in [data.get('siege'), ('Tél : ' + data['tel']) if data.get('tel') else '', data.get('email')] if x]
+    if _cv_coord:
+        story.append(Paragraph(' · '.join(_cv_coord), ParagraphStyle('cvco2', parent=cctr, fontSize=9, textColor=colors.HexColor('#666'))))
+    story.append(Spacer(1, 50))
+    story.append(HRFlowable(width='70%', thickness=1.2, color=GREEN, hAlign='CENTER'))
+    story.append(Spacer(1, 22))
+    story.append(Paragraph('DOSSIER DE DEMANDE DE', ParagraphStyle('cvt1', parent=cctr, fontSize=20, textColor=DARK, fontName='Helvetica-Bold', leading=24)))
+    story.append(Paragraph('PRÊT BANCAIRE', ParagraphStyle('cvt2', parent=cctr, fontSize=24, textColor=DARK, fontName='Helvetica-Bold', leading=28, spaceAfter=10)))
+    story.append(Spacer(1, 18))
+    _cvbox = [[Paragraph('<b>Montant sollicité</b>', cctr), Paragraph(_montant_txt, ParagraphStyle('cvm', parent=cctr, fontSize=14, textColor=GREEN, fontName='Helvetica-Bold'))]]
+    if data.get('objet'):
+        _cvbox.append([Paragraph('<b>Objet</b>', cctr), Paragraph(data.get('objet'), cctr)])
+    _cvbox.append([Paragraph('<b>Établissement bancaire</b>', cctr), Paragraph(_banque + ((' — Agence ' + data['banque_agence']) if data.get('banque_agence') else ''), cctr)])
+    if data.get('duree_mois'):
+        _cvbox.append([Paragraph('<b>Durée de remboursement</b>', cctr), Paragraph(data.get('duree_mois') + ' mois', cctr)])
+    _cvt = Table(_cvbox, colWidths=[75*mm, 92*mm])
+    _cvt.setStyle(TableStyle([('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
+                              ('LINEBELOW', (0,0), (-1,-1), 0.3, colors.HexColor('#e5e7eb')),
+                              ('TOPPADDING', (0,0), (-1,-1), 7), ('BOTTOMPADDING', (0,0), (-1,-1), 7)]))
+    story.append(_cvt)
+    story.append(Spacer(1, 55))
+    story.append(Paragraph('Présenté par ' + (_dir_nom or _societe) + ((', ' + _dir_fonc) if _dir_nom else ''), ParagraphStyle('cvpb', parent=cctr, fontSize=10, textColor=colors.HexColor('#444'))))
+    story.append(Paragraph(_lieu + ', le ' + _today + '  ·  Réf : ' + (row.get('reference') or ''), ParagraphStyle('cvref', parent=cctr, fontSize=9, textColor=colors.HexColor('#888'))))
+    story.append(PageBreak())
+
+    # ===================== LETTRE DE DEMANDE =====================
+    _exp = [_societe]
+    if data.get('siege'): _exp.append(data['siege'])
+    if data.get('tel'): _exp.append('Tél : ' + data['tel'])
+    if data.get('email'): _exp.append(data['email'])
+    story.append(Paragraph('<br/>'.join(_exp), normal))
+    story.append(Spacer(1, 16))
+    _dest = ['<b>Monsieur le Directeur</b>', _banque]
+    if data.get('banque_agence'): _dest.append('Agence ' + data['banque_agence'])
+    if data.get('banque_adresse'): _dest.append(data['banque_adresse'])
+    story.append(Paragraph('<br/>'.join(_dest), cright))
+    story.append(Spacer(1, 16))
+    story.append(Paragraph(_lieu + ', le ' + _today, cright))
+    story.append(Spacer(1, 14))
+    _objet_lettre = 'Objet : Demande de prêt bancaire d\'un montant de ' + _montant_txt
+    if data.get('objet'):
+        _objet_lettre += ' — ' + data.get('objet')
+    story.append(Paragraph('<b>' + _objet_lettre + '</b>', normal))
+    story.append(Spacer(1, 12))
+    story.append(Paragraph('Monsieur le Directeur,', normal))
+    story.append(Spacer(1, 8))
+    if data.get('presentation'):
+        for _para in [p.strip() for p in (data.get('presentation') or '').split('\n') if p.strip()]:
+            story.append(Paragraph(_para, just))
+    else:
+        _intro = "Notre entreprise " + _societe
+        if data.get('forme_juridique'): _intro += ' (' + data['forme_juridique'] + ')'
+        if data.get('secteur'): _intro += ", exerçant dans le secteur " + data['secteur'] + ","
+        _intro += " a l'honneur de solliciter auprès de votre établissement l'octroi d'un prêt."
+        story.append(Paragraph(_intro, just))
+    _corps = "À cet effet, nous sollicitons un financement d'un montant de <b>" + _montant_txt + "</b>"
+    if data.get('objet'): _corps += " destiné à : " + data['objet']
+    if data.get('duree_mois'): _corps += ", remboursable sur une durée de " + data['duree_mois'] + " mois"
+    if data.get('differe_mois') and _visa_num(data.get('differe_mois')) > 0: _corps += ", avec un différé de " + data['differe_mois'] + " mois"
+    _corps += "."
+    story.append(Paragraph(_corps, just))
+    story.append(Paragraph("Vous trouverez ci-joint notre dossier complet comprenant la présentation de l'entreprise, notre situation financière, les garanties proposées ainsi que l'échéancier prévisionnel de remboursement. Nous restons à votre entière disposition pour tout complément d'information ou tout entretien que vous jugerez utile.", just))
+    story.append(Paragraph("Dans l'attente d'une suite favorable, nous vous prions d'agréer, Monsieur le Directeur, l'expression de notre haute considération.", just))
+    story.append(Spacer(1, 18))
+    story.append(Paragraph('Pour ' + _societe + ',', cright))
+    story.append(Paragraph((_dir_nom or '') + ((' — ' + _dir_fonc) if _dir_nom else _dir_fonc), cright))
+    story.append(Spacer(1, 26))
+    story.append(Paragraph('<i>(Signature et cachet)</i>', cright))
+    story.append(PageBreak())
+
+    # En-tête société
+    story.append(Paragraph(data.get('company_name') or 'RAMYA TECHNOLOGIE & INNOVATION', ParagraphStyle('co', parent=normal, fontSize=13, textColor=GREEN, fontName='Helvetica-Bold')))
+    _ident = []
+    if data.get('siege'): _ident.append(data['siege'])
+    if data.get('rccm'): _ident.append('RCCM : ' + data['rccm'])
+    if data.get('ncc'): _ident.append('NCC : ' + data['ncc'])
+    if data.get('tel'): _ident.append('Tél : ' + data['tel'])
+    if data.get('email'): _ident.append(data['email'])
+    story.append(Paragraph(' · '.join(_ident), small))
+    story.append(Spacer(1, 8))
+    story.append(Paragraph("DOSSIER DE DEMANDE DE PRÊT BANCAIRE", h_title))
+    dest = data.get('banque_nom') or ''
+    if dest:
+        _b = 'À l\'attention de : <b>' + dest + '</b>'
+        if data.get('banque_agence'): _b += ' — Agence ' + data['banque_agence']
+        story.append(Paragraph(_b, normal))
+    story.append(Paragraph('Date : ' + (data.get('date_demande') or datetime.now().strftime('%Y-%m-%d')) + '  ·  Réf : ' + (row.get('reference') or ''), small))
+
+    def _kv_table(pairs):
+        tdata = [[Paragraph('<b>'+k+'</b>', normal), Paragraph(v or '-', normal)] for k, v in pairs]
+        t = Table(tdata, colWidths=[55*mm, 112*mm])
+        t.setStyle(TableStyle([('VALIGN', (0,0), (-1,-1), 'TOP'),
+                               ('LINEBELOW', (0,0), (-1,-1), 0.3, colors.HexColor('#e5e7eb')),
+                               ('TOPPADDING', (0,0), (-1,-1), 3), ('BOTTOMPADDING', (0,0), (-1,-1), 3)]))
+        return t
+
+    # 1. Identité
+    story.append(Paragraph("1. Identité de l'entreprise", h_sec))
+    story.append(_kv_table([
+        ('Raison sociale', data.get('company_name')), ('Forme juridique', data.get('forme_juridique')),
+        ('Capital social', (_visa_fmt(_visa_num(data.get('capital'))) + ' FCFA') if data.get('capital') else ''),
+        ('Secteur d\'activité', data.get('secteur')), ('RCCM', data.get('rccm')),
+        ('NCC / Compte contribuable', data.get('ncc')), ('N° CNPS', data.get('cnps')),
+        ('Siège social', data.get('siege')),
+        ('Dirigeant', ((data.get('dirigeant_nom') or '') + (' — ' + data['dirigeant_fonction'] if data.get('dirigeant_fonction') else ''))),
+        ('Téléphone', data.get('tel')), ('Email', data.get('email')),
+    ]))
+    # 2. Demande de prêt
+    story.append(Paragraph("2. Demande de financement", h_sec))
+    story.append(_kv_table([
+        ('Montant sollicité', (_visa_fmt(_visa_num(data.get('montant'))) + ' FCFA')),
+        ('Objet / utilisation', data.get('objet')),
+        ('Durée', (data.get('duree_mois') + ' mois') if data.get('duree_mois') else ''),
+        ('Taux annuel (si connu)', (data.get('taux_annuel') + ' %') if data.get('taux_annuel') else ''),
+        ('Différé', (data.get('differe_mois') + ' mois') if data.get('differe_mois') else ''),
+        ('Modalités de remboursement', data.get('modalite')),
+    ]))
+    # 3. Situation financière
+    story.append(Paragraph("3. Situation financière", h_sec))
+    story.append(_kv_table([
+        ('Chiffre d\'affaires (année en cours)', (_visa_fmt(_visa_num(data.get('ca_n'))) + ' FCFA') if data.get('ca_n') else ''),
+        ('Chiffre d\'affaires N-1', (_visa_fmt(_visa_num(data.get('ca_n1'))) + ' FCFA') if data.get('ca_n1') else ''),
+        ('Chiffre d\'affaires N-2', (_visa_fmt(_visa_num(data.get('ca_n2'))) + ' FCFA') if data.get('ca_n2') else ''),
+        ('Résultat net', (_visa_fmt(_visa_num(data.get('resultat_net'))) + ' FCFA') if data.get('resultat_net') else ''),
+        ('Trésorerie disponible', (_visa_fmt(_visa_num(data.get('tresorerie'))) + ' FCFA') if data.get('tresorerie') else ''),
+        ('Créances clients', (_visa_fmt(_visa_num(data.get('total_creances'))) + ' FCFA') if data.get('total_creances') else ''),
+        ('Dettes fournisseurs', (_visa_fmt(_visa_num(data.get('total_dettes'))) + ' FCFA') if data.get('total_dettes') else ''),
+        ('Revenus mensuels moyens', (_visa_fmt(_visa_num(data.get('revenus_mensuels'))) + ' FCFA') if data.get('revenus_mensuels') else ''),
+        ('Charges mensuelles moyennes', (_visa_fmt(_visa_num(data.get('charges_mensuelles'))) + ' FCFA') if data.get('charges_mensuelles') else ''),
+        ('Autres informations', data.get('finance_autres')),
+    ]))
+    # 4. Garanties
+    story.append(Paragraph("4. Garanties proposées", h_sec))
+    gars = data.get('garanties') or []
+    if gars:
+        gt = [[Paragraph('<b>Type</b>', normal), Paragraph('<b>Valeur estimée</b>', normal), Paragraph('<b>Description</b>', normal)]]
+        for g in gars:
+            gt.append([Paragraph(g.get('type', '') or '-', normal),
+                       Paragraph((_visa_fmt(_visa_num(g.get('valeur'))) + ' FCFA') if g.get('valeur') else '-', normal),
+                       Paragraph(g.get('desc', '') or '-', normal)])
+        t = Table(gt, colWidths=[45*mm, 42*mm, 80*mm])
+        t.setStyle(TableStyle([('BACKGROUND', (0,0), (-1,0), GREEN), ('TEXTCOLOR', (0,0), (-1,0), colors.white),
+                               ('GRID', (0,0), (-1,-1), 0.3, colors.HexColor('#cfd8dc')),
+                               ('VALIGN', (0,0), (-1,-1), 'TOP'), ('TOPPADDING', (0,0), (-1,-1), 3), ('BOTTOMPADDING', (0,0), (-1,-1), 3),
+                               ('FONTSIZE', (0,0), (-1,-1), 8.5)]))
+        story.append(t)
+    else:
+        story.append(Paragraph('Aucune garantie renseignée.', normal))
+    # 5. Échéancier prévisionnel
+    sched, tot_int, tot_paid = _loan_schedule(data.get('montant'), data.get('duree_mois'), data.get('taux_annuel'), data.get('differe_mois'))
+    if sched:
+        story.append(Paragraph("5. Échéancier de remboursement prévisionnel", h_sec))
+        story.append(Paragraph('Mensualité constante — Total à rembourser : <b>' + _visa_fmt(tot_paid) + ' FCFA</b> (dont intérêts : ' + _visa_fmt(tot_int) + ' FCFA)', normal))
+        et = [[Paragraph('<b>Mois</b>', small), Paragraph('<b>Échéance</b>', small), Paragraph('<b>Intérêts</b>', small), Paragraph('<b>Capital</b>', small), Paragraph('<b>Capital restant</b>', small)]]
+        for s in sched:
+            et.append([Paragraph(str(s['mois']), small), Paragraph(_visa_fmt(s['echeance']), small),
+                       Paragraph(_visa_fmt(s['interet']), small), Paragraph(_visa_fmt(s['capital']), small),
+                       Paragraph(_visa_fmt(s['reste']), small)])
+        t = Table(et, colWidths=[18*mm, 38*mm, 35*mm, 35*mm, 41*mm], repeatRows=1)
+        t.setStyle(TableStyle([('BACKGROUND', (0,0), (-1,0), DARK), ('TEXTCOLOR', (0,0), (-1,0), colors.white),
+                               ('GRID', (0,0), (-1,-1), 0.3, colors.HexColor('#cfd8dc')),
+                               ('ALIGN', (1,0), (-1,-1), 'RIGHT'), ('ALIGN', (0,0), (0,-1), 'CENTER'),
+                               ('TOPPADDING', (0,0), (-1,-1), 2), ('BOTTOMPADDING', (0,0), (-1,-1), 2)]))
+        story.append(t)
+    # 6. Capacité de remboursement
+    _rev = _visa_num(data.get('revenus_mensuels')); _chg = _visa_num(data.get('charges_mensuelles'))
+    _mens = 0
+    if sched:
+        _dif = int(_visa_num(data.get('differe_mois')))
+        _idx = _dif if _dif < len(sched) else len(sched) - 1
+        _mens = sched[_idx]['echeance']
+    if _rev or _chg or _mens:
+        story.append(Paragraph("6. Capacité de remboursement", h_sec))
+        _cap_dispo = _rev - _chg
+        _cap_rows = [
+            ('Revenus mensuels moyens', (_visa_fmt(_rev) + ' FCFA') if _rev else '-'),
+            ('Charges mensuelles moyennes', (_visa_fmt(_chg) + ' FCFA') if _chg else '-'),
+            ('Capacité d\'épargne mensuelle', _visa_fmt(_cap_dispo) + ' FCFA'),
+            ('Mensualité du prêt (estimée)', (_visa_fmt(_mens) + ' FCFA') if _mens else '-'),
+        ]
+        if _mens and _rev:
+            _effort = round(_mens / _rev * 100, 1)
+            _cap_rows.append(('Taux d\'effort (mensualité / revenus)', str(_effort) + ' %'))
+        if _mens:
+            _reste = _cap_dispo - _mens
+            _cap_rows.append(('Reste à vivre après mensualité', _visa_fmt(_reste) + ' FCFA'))
+        story.append(_kv_table(_cap_rows))
+        if _mens and _cap_dispo >= _mens:
+            story.append(Spacer(1, 4))
+            story.append(Paragraph('La capacité d\'épargne mensuelle couvre la mensualité du prêt, ce qui confirme la soutenabilité du remboursement.', normal))
+    # Signature du dirigeant
+    story.append(Spacer(1, 16))
+    story.append(Paragraph('Fait à ' + _lieu + ', le ' + _today, normal))
+    story.append(Spacer(1, 4))
+    story.append(Paragraph('Le ' + _dir_fonc + ' : ' + _dir_nom, normal))
+    story.append(Spacer(1, 22))
+    story.append(Paragraph('(Signature et cachet de l\'entreprise)', small))
+    # Cadres de visa : expert-comptable + banque
+    story.append(Spacer(1, 22))
+    story.append(Paragraph("Visas", h_sec))
+    _visa_ec = ("<b>Visa de l'Expert-Comptable</b><br/><br/>"
+                "Nom &amp; cabinet : ______________________________<br/><br/>"
+                "N° d'inscription à l'Ordre : ____________________<br/><br/><br/>"
+                "Date, signature et cachet :<br/><br/><br/>")
+    _visa_bk = ("<b>Cadre réservé à la banque</b><br/><br/>"
+                "Reçu le : _______________________________________<br/><br/>"
+                "Agent / Gestionnaire : __________________________<br/><br/><br/>"
+                "Observations, signature et cachet :<br/><br/><br/>")
+    _vt = Table([[Paragraph(_visa_ec, normal), Paragraph(_visa_bk, normal)]], colWidths=[83*mm, 84*mm])
+    _vt.setStyle(TableStyle([('BOX', (0,0), (-1,-1), 0.5, colors.HexColor('#9aa7b0')),
+                             ('INNERGRID', (0,0), (-1,-1), 0.5, colors.HexColor('#9aa7b0')),
+                             ('VALIGN', (0,0), (-1,-1), 'TOP'),
+                             ('TOPPADDING', (0,0), (-1,-1), 8), ('BOTTOMPADDING', (0,0), (-1,-1), 8),
+                             ('LEFTPADDING', (0,0), (-1,-1), 8), ('RIGHTPADDING', (0,0), (-1,-1), 8)]))
+    story.append(_vt)
+    doc.build(story)
+    out.seek(0)
+    return send_file(out, as_attachment=True, download_name=f"Dossier_Pret_{row.get('reference','')}.pdf", mimetype='application/pdf')
+
+@app.route('/comptabilite/visa-bancaire/<int:did>/docx')
+@permission_required_any('comptabilite', 'compta_pro', 'admin')
+def visa_bancaire_docx(did):
+    row, data = _visa_load(did)
+    if not row:
+        flash("Dossier introuvable", "error"); return redirect('/comptabilite/visa-bancaire')
+    from docx import Document
+    from docx.shared import Pt, RGBColor
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    import io as _io
+    d = Document()
+    def _h(txt, size=13, color=(26,122,109), bold=True):
+        pr = d.add_paragraph(); run = pr.add_run(txt); run.bold = bold; run.font.size = Pt(size)
+        run.font.color.rgb = RGBColor(*color); return pr
+    def _p(txt='', align=None, bold=False, size=None, italic=False, color=None):
+        pr = d.add_paragraph()
+        if align is not None: pr.alignment = align
+        run = pr.add_run(txt)
+        run.bold = bold; run.italic = italic
+        if size: run.font.size = Pt(size)
+        if color: run.font.color.rgb = RGBColor(*color)
+        return pr
+
+    _today = data.get('date_demande') or datetime.now().strftime('%Y-%m-%d')
+    _lieu = data.get('lieu') or 'Abidjan'
+    _montant_txt = _visa_fmt(_visa_num(data.get('montant'))) + ' FCFA'
+    _banque = data.get('banque_nom') or 'la banque'
+    _dir_nom = data.get('dirigeant_nom') or ''
+    _dir_fonc = data.get('dirigeant_fonction') or 'Directeur Général'
+    _societe = data.get('company_name') or 'RAMYA TECHNOLOGIE & INNOVATION'
+    C = WD_ALIGN_PARAGRAPH.CENTER; R = WD_ALIGN_PARAGRAPH.RIGHT; J = WD_ALIGN_PARAGRAPH.JUSTIFY
+
+    # ===================== PAGE DE GARDE =====================
+    _p(); _p()
+    _p(_societe, align=C, bold=True, size=18, color=(26,122,109))
+    _cv_id = []
+    if data.get('forme_juridique'): _cv_id.append(data['forme_juridique'])
+    if data.get('capital'): _cv_id.append('Capital : ' + _visa_fmt(_visa_num(data['capital'])) + ' FCFA')
+    if data.get('rccm'): _cv_id.append('RCCM : ' + data['rccm'])
+    if data.get('ncc'): _cv_id.append('NCC : ' + data['ncc'])
+    if _cv_id: _p(' · '.join(_cv_id), align=C, size=9, color=(102,102,102))
+    _cv_coord = [x for x in [data.get('siege'), ('Tél : ' + data['tel']) if data.get('tel') else '', data.get('email')] if x]
+    if _cv_coord: _p(' · '.join(_cv_coord), align=C, size=9, color=(102,102,102))
+    _p(); _p(); _p()
+    _p('DOSSIER DE DEMANDE DE PRÊT BANCAIRE', align=C, bold=True, size=22, color=(26,58,92))
+    _p()
+    _p('Montant sollicité : ' + _montant_txt, align=C, bold=True, size=14, color=(26,122,109))
+    if data.get('objet'): _p('Objet : ' + data.get('objet'), align=C, size=11)
+    _p('Établissement bancaire : ' + _banque + ((' — Agence ' + data['banque_agence']) if data.get('banque_agence') else ''), align=C, size=11)
+    if data.get('duree_mois'): _p('Durée de remboursement : ' + data.get('duree_mois') + ' mois', align=C, size=11)
+    _p(); _p(); _p()
+    _p('Présenté par ' + (_dir_nom or _societe) + ((', ' + _dir_fonc) if _dir_nom else ''), align=C, size=10, color=(68,68,68))
+    _p(_lieu + ', le ' + _today + '  ·  Réf : ' + (row.get('reference') or ''), align=C, size=9, color=(136,136,136))
+    d.add_page_break()
+
+    # ===================== LETTRE DE DEMANDE =====================
+    _p(_societe, bold=True)
+    if data.get('siege'): _p(data['siege'], size=10)
+    if data.get('tel'): _p('Tél : ' + data['tel'], size=10)
+    if data.get('email'): _p(data['email'], size=10)
+    _p()
+    _p('Monsieur le Directeur', align=R, bold=True)
+    _p(_banque, align=R)
+    if data.get('banque_agence'): _p('Agence ' + data['banque_agence'], align=R)
+    if data.get('banque_adresse'): _p(data['banque_adresse'], align=R)
+    _p()
+    _p(_lieu + ', le ' + _today, align=R)
+    _p()
+    _objet_lettre = "Objet : Demande de prêt bancaire d'un montant de " + _montant_txt
+    if data.get('objet'): _objet_lettre += ' — ' + data.get('objet')
+    _p(_objet_lettre, bold=True)
+    _p()
+    _p('Monsieur le Directeur,')
+    if data.get('presentation'):
+        for _para in [p.strip() for p in (data.get('presentation') or '').split('\n') if p.strip()]:
+            _p(_para, align=J)
+    else:
+        _intro = "Notre entreprise " + _societe
+        if data.get('forme_juridique'): _intro += ' (' + data['forme_juridique'] + ')'
+        if data.get('secteur'): _intro += ", exerçant dans le secteur " + data['secteur'] + ","
+        _intro += " a l'honneur de solliciter auprès de votre établissement l'octroi d'un prêt."
+        _p(_intro, align=J)
+    _corps = "À cet effet, nous sollicitons un financement d'un montant de " + _montant_txt
+    if data.get('objet'): _corps += " destiné à : " + data['objet']
+    if data.get('duree_mois'): _corps += ", remboursable sur une durée de " + data['duree_mois'] + " mois"
+    if data.get('differe_mois') and _visa_num(data.get('differe_mois')) > 0: _corps += ", avec un différé de " + data['differe_mois'] + " mois"
+    _corps += "."
+    _p(_corps, align=J)
+    _p("Vous trouverez ci-joint notre dossier complet comprenant la présentation de l'entreprise, notre situation financière, les garanties proposées ainsi que l'échéancier prévisionnel de remboursement. Nous restons à votre entière disposition pour tout complément d'information ou tout entretien que vous jugerez utile.", align=J)
+    _p("Dans l'attente d'une suite favorable, nous vous prions d'agréer, Monsieur le Directeur, l'expression de notre haute considération.", align=J)
+    _p()
+    _p('Pour ' + _societe + ',', align=R)
+    _p((_dir_nom or '') + ((' — ' + _dir_fonc) if _dir_nom else _dir_fonc), align=R)
+    _p()
+    _p('(Signature et cachet)', align=R, italic=True)
+    d.add_page_break()
+
+    _h(data.get('company_name') or 'RAMYA TECHNOLOGIE & INNOVATION', 13, (26,122,109))
+    _ident = [x for x in [data.get('siege'), ('RCCM : '+data['rccm']) if data.get('rccm') else '',
+              ('NCC : '+data['ncc']) if data.get('ncc') else '', ('Tél : '+data['tel']) if data.get('tel') else '',
+              data.get('email')] if x]
+    d.add_paragraph(' · '.join(_ident)).runs and None
+    t = d.add_paragraph(); r = t.add_run('DOSSIER DE DEMANDE DE PRÊT BANCAIRE'); r.bold = True; r.font.size = Pt(16); r.font.color.rgb = RGBColor(26,58,92)
+    if data.get('banque_nom'):
+        d.add_paragraph("À l'attention de : " + data['banque_nom'] + (' — Agence ' + data['banque_agence'] if data.get('banque_agence') else ''))
+    d.add_paragraph('Date : ' + (data.get('date_demande') or '') + '  ·  Réf : ' + (row.get('reference') or ''))
+
+    def _section(title, pairs):
+        _h(title, 12, (26,122,109))
+        tb = d.add_table(rows=0, cols=2); tb.style = 'Light List Accent 1'
+        for k, v in pairs:
+            cells = tb.add_row().cells; cells[0].text = k; cells[1].text = (v or '-')
+    _section("1. Identité de l'entreprise", [
+        ('Raison sociale', data.get('company_name')), ('Forme juridique', data.get('forme_juridique')),
+        ('Capital social', (_visa_fmt(_visa_num(data.get('capital')))+' FCFA') if data.get('capital') else ''),
+        ("Secteur d'activité", data.get('secteur')), ('RCCM', data.get('rccm')), ('NCC', data.get('ncc')),
+        ('N° CNPS', data.get('cnps')), ('Siège social', data.get('siege')),
+        ('Dirigeant', (data.get('dirigeant_nom') or '') + ((' — '+data['dirigeant_fonction']) if data.get('dirigeant_fonction') else '')),
+        ('Téléphone', data.get('tel')), ('Email', data.get('email'))])
+    _section("2. Demande de financement", [
+        ('Montant sollicité', _visa_fmt(_visa_num(data.get('montant')))+' FCFA'),
+        ('Objet / utilisation', data.get('objet')),
+        ('Durée', (data.get('duree_mois')+' mois') if data.get('duree_mois') else ''),
+        ('Taux annuel', (data.get('taux_annuel')+' %') if data.get('taux_annuel') else ''),
+        ('Différé', (data.get('differe_mois')+' mois') if data.get('differe_mois') else ''),
+        ('Modalités de remboursement', data.get('modalite'))])
+    _section("3. Situation financière", [
+        ("Chiffre d'affaires (en cours)", (_visa_fmt(_visa_num(data.get('ca_n')))+' FCFA') if data.get('ca_n') else ''),
+        ("Chiffre d'affaires N-1", (_visa_fmt(_visa_num(data.get('ca_n1')))+' FCFA') if data.get('ca_n1') else ''),
+        ("Chiffre d'affaires N-2", (_visa_fmt(_visa_num(data.get('ca_n2')))+' FCFA') if data.get('ca_n2') else ''),
+        ('Résultat net', (_visa_fmt(_visa_num(data.get('resultat_net')))+' FCFA') if data.get('resultat_net') else ''),
+        ('Trésorerie disponible', (_visa_fmt(_visa_num(data.get('tresorerie')))+' FCFA') if data.get('tresorerie') else ''),
+        ('Créances clients', (_visa_fmt(_visa_num(data.get('total_creances')))+' FCFA') if data.get('total_creances') else ''),
+        ('Dettes fournisseurs', (_visa_fmt(_visa_num(data.get('total_dettes')))+' FCFA') if data.get('total_dettes') else ''),
+        ('Revenus mensuels moyens', (_visa_fmt(_visa_num(data.get('revenus_mensuels')))+' FCFA') if data.get('revenus_mensuels') else ''),
+        ('Charges mensuelles moyennes', (_visa_fmt(_visa_num(data.get('charges_mensuelles')))+' FCFA') if data.get('charges_mensuelles') else ''),
+        ('Autres informations', data.get('finance_autres'))])
+    # garanties
+    _h("4. Garanties proposées", 12, (26,122,109))
+    gars = data.get('garanties') or []
+    if gars:
+        gt = d.add_table(rows=1, cols=3); gt.style = 'Light List Accent 1'
+        hc = gt.rows[0].cells; hc[0].text = 'Type'; hc[1].text = 'Valeur estimée'; hc[2].text = 'Description'
+        for g in gars:
+            c = gt.add_row().cells; c[0].text = g.get('type', '') or '-'
+            c[1].text = (_visa_fmt(_visa_num(g.get('valeur')))+' FCFA') if g.get('valeur') else '-'
+            c[2].text = g.get('desc', '') or '-'
+    else:
+        d.add_paragraph('Aucune garantie renseignée.')
+    # échéancier
+    sched, tot_int, tot_paid = _loan_schedule(data.get('montant'), data.get('duree_mois'), data.get('taux_annuel'), data.get('differe_mois'))
+    if sched:
+        _h("5. Échéancier de remboursement prévisionnel", 12, (26,122,109))
+        d.add_paragraph('Total à rembourser : ' + _visa_fmt(tot_paid) + ' FCFA (dont intérêts : ' + _visa_fmt(tot_int) + ' FCFA)')
+        et = d.add_table(rows=1, cols=5); et.style = 'Light List Accent 1'
+        hc = et.rows[0].cells
+        for i, lab in enumerate(['Mois', 'Échéance', 'Intérêts', 'Capital', 'Capital restant']): hc[i].text = lab
+        for s in sched:
+            c = et.add_row().cells
+            c[0].text = str(s['mois']); c[1].text = _visa_fmt(s['echeance']); c[2].text = _visa_fmt(s['interet'])
+            c[3].text = _visa_fmt(s['capital']); c[4].text = _visa_fmt(s['reste'])
+    # 6. Capacité de remboursement
+    _rev = _visa_num(data.get('revenus_mensuels')); _chg = _visa_num(data.get('charges_mensuelles'))
+    _mens = 0
+    if sched:
+        _dif = int(_visa_num(data.get('differe_mois')))
+        _idx = _dif if _dif < len(sched) else len(sched) - 1
+        _mens = sched[_idx]['echeance']
+    if _rev or _chg or _mens:
+        _h("6. Capacité de remboursement", 12, (26,122,109))
+        _cap_dispo = _rev - _chg
+        _cap_rows = [
+            ('Revenus mensuels moyens', (_visa_fmt(_rev) + ' FCFA') if _rev else '-'),
+            ('Charges mensuelles moyennes', (_visa_fmt(_chg) + ' FCFA') if _chg else '-'),
+            ("Capacité d'épargne mensuelle", _visa_fmt(_cap_dispo) + ' FCFA'),
+            ('Mensualité du prêt (estimée)', (_visa_fmt(_mens) + ' FCFA') if _mens else '-'),
+        ]
+        if _mens and _rev:
+            _cap_rows.append(("Taux d'effort (mensualité / revenus)", str(round(_mens / _rev * 100, 1)) + ' %'))
+        if _mens:
+            _cap_rows.append(('Reste à vivre après mensualité', _visa_fmt(_cap_dispo - _mens) + ' FCFA'))
+        _ct = d.add_table(rows=0, cols=2); _ct.style = 'Light List Accent 1'
+        for k, v in _cap_rows:
+            cc = _ct.add_row().cells; cc[0].text = k; cc[1].text = v
+        if _mens and (_rev - _chg) >= _mens:
+            d.add_paragraph("La capacité d'épargne mensuelle couvre la mensualité du prêt, ce qui confirme la soutenabilité du remboursement.")
+    d.add_paragraph('')
+    d.add_paragraph('Fait à ' + _lieu + ', le ' + _today)
+    d.add_paragraph('Le ' + _dir_fonc + ' : ' + _dir_nom)
+    d.add_paragraph("(Signature et cachet de l'entreprise)")
+    # Cadres de visa : expert-comptable + banque
+    _h("Visas", 12, (26,122,109))
+    _vt = d.add_table(rows=2, cols=2); _vt.style = 'Table Grid'
+    _vt.rows[0].cells[0].text = "Visa de l'Expert-Comptable"
+    _vt.rows[0].cells[1].text = "Cadre réservé à la banque"
+    for _c in _vt.rows[0].cells:
+        for _r in _c.paragraphs[0].runs: _r.bold = True
+    _vt.rows[1].cells[0].text = ("Nom & cabinet : ______________________________\n\n"
+                                 "N° d'inscription à l'Ordre : ____________________\n\n\n"
+                                 "Date, signature et cachet :\n\n\n")
+    _vt.rows[1].cells[1].text = ("Reçu le : _______________________________________\n\n"
+                                 "Agent / Gestionnaire : __________________________\n\n\n"
+                                 "Observations, signature et cachet :\n\n\n")
+    out = _io.BytesIO(); d.save(out); out.seek(0)
+    return send_file(out, as_attachment=True, download_name=f"Dossier_Pret_{row.get('reference','')}.docx",
+                     mimetype='application/vnd.openxmlformats-officedocument.wordprocessingml.document')
