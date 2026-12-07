@@ -39,6 +39,9 @@
 <td style="font-size:11px">{{ d.auteur or '—' }}</td>
 <td style="white-space:nowrap">
     <a href="/financement/{{ d.id }}" class="btn btn-sm btn-outline" style="font-size:9px" title="Ouvrir / Modifier">✏️</a>
+    <a href="/financement/{{ d.id }}/pdf" target="_blank" class="btn btn-sm" style="background:#e3f2fd;color:#1565c0;font-size:9px" title="PDF">📄</a>
+    <a href="/financement/{{ d.id }}/docx" class="btn btn-sm" style="background:#e8f5e9;color:#2e7d32;font-size:9px" title="Word">📝</a>
+    <a href="/financement/{{ d.id }}/xlsx" class="btn btn-sm" style="background:#fff3e0;color:#e65100;font-size:9px" title="Excel">📊</a>
     <form method="post" action="/financement/{{ d.id }}/delete" style="display:inline" onsubmit="return confirm('Supprimer ce dossier de financement ?')">
         <button type="submit" class="btn btn-sm" style="background:#fde8e8;color:#c53030;font-size:9px">🗑️</button></form>
 </td></tr>{% endfor %}</tbody></table></div>
@@ -69,6 +72,13 @@
     <a href="/financement" class="btn btn-outline btn-sm">← Retour</a>
 </div>
 <div style="font-size:12px;color:#888;margin-bottom:10px"><strong>{{ cfg.label }}</strong> — {{ cfg.desc }}</div>
+{% if dossier %}
+<div style="margin-bottom:12px;display:flex;gap:8px;flex-wrap:wrap">
+    <a href="/financement/{{ dossier.id }}/pdf" target="_blank" class="btn btn-sm" style="background:#1565c0;color:#fff">📄 PDF</a>
+    <a href="/financement/{{ dossier.id }}/docx" class="btn btn-sm" style="background:#2e7d32;color:#fff">📝 Word</a>
+    <a href="/financement/{{ dossier.id }}/xlsx" class="btn btn-sm" style="background:#e65100;color:#fff">📊 Excel (modèle financier)</a>
+</div>
+{% endif %}
 
 <div class="card" style="margin-bottom:12px;background:#f7faf9"><div class="card-body" style="font-size:11px;color:#555">
     <strong>📎 Pièces justificatives attendues :</strong> {{ cfg.documents|join(' · ') }}<br>
