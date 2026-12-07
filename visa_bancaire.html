@@ -1,0 +1,144 @@
+{% extends "base.html" %}{% block title %}WannyGest - Visa bancaire{% endblock %}{% block content %}
+
+{% if mode == 'list' %}
+<div class="page-header"><h1>🏦 Visa bancaire — Dossiers de prêt</h1>
+    <a href="/comptabilite/visa-bancaire/new" class="btn btn-primary btn-sm">+ Nouveau dossier</a>
+</div>
+<div style="font-size:12px;color:#888;margin-bottom:12px">Constituez un dossier de demande de prêt bancaire complet, puis générez-le en PDF et en Word pour le déposer à la banque.</div>
+<div class="card"><div class="card-body" style="padding:0">
+{% if dossiers %}
+<div class="table-wrap"><table>
+<thead><tr><th>Réf</th><th>Date</th><th>Banque</th><th>Objet</th><th style="text-align:right">Montant</th><th>Créé par</th><th>Actions</th></tr></thead>
+<tbody>{% for d in dossiers %}<tr>
+<td><strong>{{ d.reference }}</strong></td>
+<td style="font-size:11px">{{ (d.created_at or '')[:10] }}</td>
+<td>{{ d.banque_nom or '—' }}</td>
+<td style="font-size:12px">{{ (d.objet or '—')[:40] }}</td>
+<td style="text-align:right;font-weight:700">{{ '{:,.0f}'.format(d.montant or 0).replace(',', ' ') }} F</td>
+<td style="font-size:11px">{{ d.auteur or '—' }}</td>
+<td style="white-space:nowrap">
+    <a href="/comptabilite/visa-bancaire/{{ d.id }}" class="btn btn-sm btn-outline" style="font-size:9px" title="Ouvrir / Modifier">✏️</a>
+    <a href="/comptabilite/visa-bancaire/{{ d.id }}/pdf" target="_blank" class="btn btn-sm" style="background:#e3f2fd;color:#1565c0;font-size:9px" title="PDF">📄 PDF</a>
+    <a href="/comptabilite/visa-bancaire/{{ d.id }}/docx" class="btn btn-sm" style="background:#e8f5e9;color:#2e7d32;font-size:9px" title="Word">📝 Word</a>
+    <form method="post" action="/comptabilite/visa-bancaire/{{ d.id }}/delete" style="display:inline" onsubmit="return confirm('Supprimer ce dossier de prêt ?')">
+        <button type="submit" class="btn btn-sm" style="background:#fde8e8;color:#c53030;font-size:9px">🗑️</button></form>
+</td></tr>{% endfor %}</tbody></table></div>
+{% else %}<p style="text-align:center;color:#999;padding:30px">Aucun dossier. Cliquez sur « + Nouveau dossier » pour en créer un.</p>{% endif %}
+</div></div>
+
+{% else %}
+{# ---------- Formulaire ---------- #}
+<div class="page-header"><h1>🏦 {% if dossier %}Dossier {{ dossier.reference }}{% else %}Nouveau dossier de prêt{% endif %}</h1>
+    <a href="/comptabilite/visa-bancaire" class="btn btn-outline btn-sm">← Retour</a>
+</div>
+{% if dossier %}
+<div style="margin-bottom:12px;display:flex;gap:8px">
+    <a href="/comptabilite/visa-bancaire/{{ dossier.id }}/pdf" target="_blank" class="btn btn-sm" style="background:#1565c0;color:#fff">📄 Télécharger le PDF</a>
+    <a href="/comptabilite/visa-bancaire/{{ dossier.id }}/docx" class="btn btn-sm" style="background:#2e7d32;color:#fff">📝 Télécharger le Word</a>
+</div>
+{% endif %}
+<form method="post" action="{% if dossier %}/comptabilite/visa-bancaire/{{ dossier.id }}/save{% else %}/comptabilite/visa-bancaire/save{% endif %}">
+<div class="card" style="margin-bottom:12px"><div class="card-header"><h3>1️⃣ Identité de l'entreprise</h3></div><div class="card-body">
+    <div class="form-row">
+        <div class="form-group"><label>Raison sociale</label><input name="company_name" value="{{ data.company_name or '' }}"></div>
+        <div class="form-group"><label>Forme juridique</label><input name="forme_juridique" value="{{ data.forme_juridique or '' }}" placeholder="SARL, SA..."></div>
+    </div>
+    <div class="form-row">
+        <div class="form-group"><label>Capital social (FCFA)</label><input type="number" name="capital" value="{{ data.capital or '' }}"></div>
+        <div class="form-group"><label>Secteur d'activité</label><input name="secteur" value="{{ data.secteur or '' }}"></div>
+    </div>
+    <div class="form-row">
+        <div class="form-group"><label>RCCM</label><input name="rccm" value="{{ data.rccm or '' }}"></div>
+        <div class="form-group"><label>NCC / Compte contribuable</label><input name="ncc" value="{{ data.ncc or '' }}"></div>
+        <div class="form-group"><label>N° CNPS</label><input name="cnps" value="{{ data.cnps or '' }}"></div>
+    </div>
+    <div class="form-group"><label>Siège social</label><input name="siege" value="{{ data.siege or '' }}"></div>
+    <div class="form-row">
+        <div class="form-group"><label>Dirigeant (nom)</label><input name="dirigeant_nom" value="{{ data.dirigeant_nom or '' }}"></div>
+        <div class="form-group"><label>Fonction</label><input name="dirigeant_fonction" value="{{ data.dirigeant_fonction or '' }}" placeholder="Directeur Général"></div>
+    </div>
+    <div class="form-row">
+        <div class="form-group"><label>Téléphone</label><input name="tel" value="{{ data.tel or '' }}"></div>
+        <div class="form-group"><label>Email</label><input name="email" value="{{ data.email or '' }}"></div>
+    </div>
+</div></div>
+
+<div class="card" style="margin-bottom:12px"><div class="card-header"><h3>2️⃣ Banque & demande de financement</h3></div><div class="card-body">
+    <div class="form-row">
+        <div class="form-group"><label>Banque destinataire</label><input name="banque_nom" value="{{ data.banque_nom or '' }}" placeholder="BICICI, SGBCI, NSIA..."></div>
+        <div class="form-group"><label>Agence</label><input name="banque_agence" value="{{ data.banque_agence or '' }}"></div>
+    </div>
+    <div class="form-row">
+        <div class="form-group"><label>Adresse de la banque</label><input name="banque_adresse" value="{{ data.banque_adresse or '' }}"></div>
+        <div class="form-group"><label>N° de compte (si existant)</label><input name="compte_numero" value="{{ data.compte_numero or '' }}"></div>
+    </div>
+    <div class="form-row">
+        <div class="form-group"><label>💰 Montant sollicité (FCFA) *</label><input type="number" name="montant" required value="{{ data.montant or '' }}"></div>
+        <div class="form-group"><label>Durée (mois) *</label><input type="number" name="duree_mois" required value="{{ data.duree_mois or '' }}"></div>
+    </div>
+    <div class="form-row">
+        <div class="form-group"><label>Taux annuel (%) <span style="font-size:10px;color:#888">(si connu)</span></label><input type="number" step="0.01" name="taux_annuel" value="{{ data.taux_annuel or '' }}" placeholder="Ex: 9"></div>
+        <div class="form-group"><label>Différé (mois)</label><input type="number" name="differe_mois" value="{{ data.differe_mois or '' }}" placeholder="0"></div>
+        <div class="form-group"><label>Date de la demande</label><input type="date" name="date_demande" value="{{ data.date_demande or '' }}"></div>
+    </div>
+    <div class="form-group"><label>Objet / utilisation du prêt *</label><textarea name="objet" rows="2" required style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:7px">{{ data.objet or '' }}</textarea></div>
+    <div class="form-group"><label>Modalités de remboursement souhaitées</label><textarea name="modalite" rows="2" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:7px">{{ data.modalite or '' }}</textarea></div>
+    <div style="font-size:11px;color:#1A7A6D;background:#eef7f5;border-radius:6px;padding:8px">💡 L'échéancier de remboursement prévisionnel est calculé automatiquement à partir du montant, de la durée, du taux et du différé, et ajouté au document.</div>
+</div></div>
+
+<div class="card" style="margin-bottom:12px"><div class="card-header"><h3>3️⃣ Situation financière</h3></div><div class="card-body">
+    <div class="form-row">
+        <div class="form-group"><label>Chiffre d'affaires (année en cours)</label><input type="number" name="ca_n" value="{{ data.ca_n or '' }}"></div>
+        <div class="form-group"><label>CA année N-1</label><input type="number" name="ca_n1" value="{{ data.ca_n1 or '' }}"></div>
+        <div class="form-group"><label>CA année N-2</label><input type="number" name="ca_n2" value="{{ data.ca_n2 or '' }}"></div>
+    </div>
+    <div class="form-row">
+        <div class="form-group"><label>Résultat net</label><input type="number" name="resultat_net" value="{{ data.resultat_net or '' }}"></div>
+        <div class="form-group"><label>Trésorerie disponible</label><input type="number" name="tresorerie" value="{{ data.tresorerie or '' }}"></div>
+    </div>
+    <div class="form-row">
+        <div class="form-group"><label>Créances clients</label><input type="number" name="total_creances" value="{{ data.total_creances or '' }}"></div>
+        <div class="form-group"><label>Dettes fournisseurs</label><input type="number" name="total_dettes" value="{{ data.total_dettes or '' }}"></div>
+    </div>
+    <div class="form-row">
+        <div class="form-group"><label>Revenus mensuels moyens</label><input type="number" name="revenus_mensuels" value="{{ data.revenus_mensuels or '' }}"></div>
+        <div class="form-group"><label>Charges mensuelles moyennes</label><input type="number" name="charges_mensuelles" value="{{ data.charges_mensuelles or '' }}"></div>
+    </div>
+    <div class="form-group"><label>Autres informations financières</label><textarea name="finance_autres" rows="2" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:7px">{{ data.finance_autres or '' }}</textarea></div>
+</div></div>
+
+<div class="card" style="margin-bottom:12px"><div class="card-header"><h3>4️⃣ Garanties proposées</h3>
+    <button type="button" class="btn btn-outline btn-sm" onclick="addGar()">+ Ajouter une garantie</button>
+</div><div class="card-body">
+    <div id="garList"></div>
+    <div style="font-size:11px;color:#888">Ex. : caution personnelle, nantissement de matériel, hypothèque, dépôt de garantie...</div>
+</div></div>
+
+<div style="display:flex;gap:10px;margin-bottom:30px">
+    <a href="/comptabilite/visa-bancaire" class="btn btn-outline">Annuler</a>
+    <button type="submit" class="btn btn-primary">💾 Enregistrer le dossier</button>
+</div>
+</form>
+
+<script id="garData" type="application/json">{{ (data.garanties or [])|tojson }}</script>
+<script>
+function garRow(t, v, dsc){
+    var i = document.querySelectorAll('#garList .gar-row').length + 1;
+    var row = document.createElement('div'); row.className='gar-row';
+    row.style.cssText='display:flex;gap:6px;align-items:flex-end;margin-bottom:6px;flex-wrap:wrap';
+    row.innerHTML =
+        '<div style="flex:2;min-width:140px"><label style="font-size:11px">Type</label><input name="garantie_type[]" value="'+(t||'').replace(/"/g,"&quot;")+'" placeholder="Caution, nantissement..." style="width:100%"></div>'
+      + '<div style="flex:1;min-width:110px"><label style="font-size:11px">Valeur estimée (F)</label><input type="number" name="garantie_valeur[]" value="'+(v||'')+'" style="width:100%"></div>'
+      + '<div style="flex:3;min-width:160px"><label style="font-size:11px">Description</label><input name="garantie_desc[]" value="'+(dsc||'').replace(/"/g,"&quot;")+'" style="width:100%"></div>'
+      + '<button type="button" onclick="this.parentNode.remove()" style="flex:0 0 auto;background:#fde8e8;color:#c0392b;border:none;border-radius:6px;padding:8px 10px;cursor:pointer;font-weight:700">×</button>';
+    document.getElementById('garList').appendChild(row);
+}
+function addGar(){ garRow('','',''); }
+(function(){
+    var g=[]; try{ g=JSON.parse(document.getElementById('garData').textContent||'[]'); }catch(e){}
+    if(g && g.length){ g.forEach(function(x){ garRow(x.type||'', x.valeur||'', x.desc||''); }); }
+    else { addGar(); }
+})();
+</script>
+{% endif %}
+{% endblock %}
