@@ -51704,14 +51704,12 @@ def _visa_fmt(v):
     except Exception: return '0'
 
 @app.route('/comptabilite/visa-bancaire')
-@permission_required_any('comptabilite', 'compta_pro', 'admin')
+@permission_required_any('financement', 'comptabilite', 'compta_pro', 'admin')
 def visa_bancaire_list():
-    conn = _gdb(); _ensure_bank_loan_table(conn)
-    rows = [dict(r) for r in conn.execute(
-        "SELECT d.*, u.full_name AS auteur FROM bank_loan_dossiers d LEFT JOIN users u ON u.id=d.created_by "
-        "ORDER BY d.id DESC").fetchall()]
-    conn.close()
-    return render_template('visa_bancaire.html', page='visa_bancaire', mode='list', dossiers=rows)
+    # v236 : le Visa bancaire est désormais fusionné dans le module Financements & Crédits.
+    # Les dossiers existants sont migrés automatiquement et consultables dans /financement.
+    flash("Le « Visa bancaire » est désormais intégré au module Financements & Crédits. Vos dossiers de prêt y ont été repris.", "info")
+    return redirect('/financement')
 
 @app.route('/comptabilite/visa-bancaire/new', methods=['GET'])
 @permission_required_any('comptabilite', 'compta_pro', 'admin')
@@ -52569,6 +52567,10 @@ def _fin_load(did):
 @permission_required_any('financement', 'comptabilite', 'compta_pro', 'admin')
 def financement_dashboard():
     conn = _gdb(); _ensure_fin_tables(conn)
+    try:
+        _fin_migrate_visa(conn)
+    except Exception:
+        pass
     rows = [dict(r) for r in conn.execute(
         "SELECT d.*, u.full_name AS auteur FROM fin_dossiers d LEFT JOIN users u ON u.id=d.created_by "
         "ORDER BY d.id DESC").fetchall()]
@@ -52612,7 +52614,7 @@ def financement_nouveau_type(ctype):
     cfg = FIN_CREDIT_TYPES[ctype]
     return render_template('financement.html', page='financement', mode='form', dossier=None,
                            ctype=ctype, cfg=cfg, sections=_fin_sections_with_values(ctype, data),
-                           data=data, statuts=FIN_STATUTS)
+                           data=data, statuts=FIN_STATUTS, documents=[], doc_categories=FIN_DOC_CATEGORIES)
 
 @app.route('/financement/<int:did>')
 @permission_required_any('financement', 'comptabilite', 'compta_pro', 'admin')
@@ -52624,7 +52626,8 @@ def financement_view(did):
     cfg = FIN_CREDIT_TYPES.get(ctype, FIN_CREDIT_TYPES['autre'])
     return render_template('financement.html', page='financement', mode='form', dossier=row,
                            ctype=ctype, cfg=cfg, sections=_fin_sections_with_values(ctype, data),
-                           data=data, statuts=FIN_STATUTS)
+                           data=data, statuts=FIN_STATUTS, documents=_fin_docs_list(did),
+                           doc_categories=FIN_DOC_CATEGORIES)
 
 @app.route('/financement/save', methods=['POST'])
 @app.route('/financement/<int:did>/save', methods=['POST'])
@@ -53342,3 +53345,126 @@ def financement_autofill():
     finally:
         conn.close()
     return jsonify({'ok': True, 'values': values, 'sources': sources})
+
+
+# ==================== WANNYGEST FINANCEMENT — PIÈCES JUSTIFICATIVES + FUSION VISA (v236, phase 7) ====================
+
+FIN_DOC_CATEGORIES = [
+    'Facture pro forma / devis', 'États financiers', 'Pièce du dirigeant',
+    'Document foncier', 'Contrat / marché', 'Relevé bancaire',
+    'Statuts / RCCM', 'Business plan', 'Autre',
+]
+_FIN_ALLOWED_EXT = {'.pdf', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.doc', '.docx', '.xls', '.xlsx', '.csv', '.txt'}
+
+def _fin_docs_list(did):
+    conn = _gdb(); _ensure_fin_tables(conn)
+    rows = [dict(r) for r in conn.execute("SELECT * FROM fin_documents WHERE dossier_id=? ORDER BY id DESC", (did,)).fetchall()]
+    conn.close()
+    return rows
+
+@app.route('/financement/<int:did>/document/add', methods=['POST'])
+@permission_required_any('financement', 'comptabilite', 'compta_pro', 'admin')
+def financement_doc_add(did):
+    import os
+    row, _ = _fin_load(did)
+    if not row:
+        flash("Dossier introuvable", "error"); return redirect('/financement')
+    f = request.files.get('piece')
+    if not f or not getattr(f, 'filename', ''):
+        flash("Aucun fichier sélectionné.", "error"); return redirect('/financement/' + str(did))
+    ext = os.path.splitext(f.filename)[1].lower()
+    if ext not in _FIN_ALLOWED_EXT:
+        flash("Format non autorisé (" + ext + "). Utilisez PDF, image, Word, Excel ou texte.", "error")
+        return redirect('/financement/' + str(did))
+    categorie = (request.form.get('categorie', '') or 'Autre').strip()
+    try:
+        upload_dir = os.path.join(app.config['UPLOAD_FOLDER'], 'fin_docs', str(did))
+        os.makedirs(upload_dir, exist_ok=True)
+        ts = datetime.now().strftime('%Y%m%d_%H%M%S')
+        original = secure_filename(f.filename)
+        if len(original) > 100:
+            original = original[-100:]
+        fname = ts + '_' + original
+        full_path = os.path.join(upload_dir, fname)
+        f.save(full_path)
+        taille = os.path.getsize(full_path)
+        rel = 'uploads/fin_docs/' + str(did) + '/' + fname
+        conn = _gdb(); _ensure_fin_tables(conn)
+        conn.execute("INSERT INTO fin_documents (dossier_id, nom, categorie, chemin, taille, created_at) VALUES (?,?,?,?,?,?)",
+                     (did, original, categorie, rel, taille, datetime.now().isoformat()))
+        _fin_event(conn, did, 'document', 'Pièce ajoutée : ' + categorie + ' — ' + original)
+        conn.commit(); conn.close()
+        flash("Pièce « " + original + " » ajoutée.", "success")
+    except Exception as _e:
+        flash("Erreur lors de l'ajout de la pièce.", "error")
+    return redirect('/financement/' + str(did))
+
+@app.route('/financement/<int:did>/document/<int:doc_id>/delete', methods=['POST'])
+@permission_required_any('financement', 'comptabilite', 'compta_pro', 'admin')
+def financement_doc_delete(did, doc_id):
+    import os
+    conn = _gdb(); _ensure_fin_tables(conn)
+    r = conn.execute("SELECT chemin FROM fin_documents WHERE id=? AND dossier_id=?", (doc_id, did)).fetchone()
+    if r:
+        try:
+            p = os.path.join(app.config['UPLOAD_FOLDER'], (r['chemin'] or '').replace('uploads/', '', 1))
+            if os.path.exists(p):
+                os.remove(p)
+        except Exception:
+            pass
+        conn.execute("DELETE FROM fin_documents WHERE id=? AND dossier_id=?", (doc_id, did))
+        _fin_event(conn, did, 'document', 'Pièce supprimée')
+        conn.commit()
+    conn.close()
+    flash("Pièce supprimée.", "success")
+    return redirect('/financement/' + str(did))
+
+@app.route('/uploads/fin_docs/<int:did>/<path:filename>')
+@app.route('/data/uploads/fin_docs/<int:did>/<path:filename>')
+@login_required
+def serve_fin_doc(did, filename):
+    import os
+    from flask import send_from_directory
+    d = os.path.join(app.config['UPLOAD_FOLDER'], 'fin_docs', str(did))
+    return send_from_directory(d, filename)
+
+def _fin_migrate_visa(conn):
+    """Fusion : reprend les dossiers de l'ancien module Visa bancaire dans le module Financement.
+    Idempotent (colonne migrated_to_fin), défensif (ne fait rien si la table n'existe pas)."""
+    try:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bank_loan_dossiers'").fetchone() is None:
+            return
+    except Exception:
+        return
+    # colonne de suivi de migration
+    try:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(bank_loan_dossiers)").fetchall()]
+        if 'migrated_to_fin' not in cols:
+            conn.execute("ALTER TABLE bank_loan_dossiers ADD COLUMN migrated_to_fin INTEGER DEFAULT 0")
+            conn.commit()
+    except Exception:
+        return
+    try:
+        rows = conn.execute("SELECT * FROM bank_loan_dossiers WHERE COALESCE(migrated_to_fin,0)=0").fetchall()
+    except Exception:
+        return
+    for r in rows:
+        try:
+            r = dict(r)
+            payload = r.get('data_json') or '{}'
+            titre = (r.get('objet') or 'Prêt bancaire')[:80]
+            ref = 'FIN-PRET-' + (r.get('reference') or datetime.now().strftime('%Y%m%d%H%M%S'))
+            now = datetime.now().isoformat()
+            cur = conn.execute(
+                "INSERT INTO fin_dossiers (reference, credit_type, titre, statut, montant, objet, banque_nom, data_json, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (ref, 'autre', titre, 'brouillon', r.get('montant') or 0, r.get('objet') or '',
+                 r.get('banque_nom') or '', payload, r.get('created_by'), r.get('created_at') or now))
+            nid = cur.lastrowid
+            conn.execute("UPDATE bank_loan_dossiers SET migrated_to_fin=? WHERE id=?", (nid, r.get('id')))
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            continue

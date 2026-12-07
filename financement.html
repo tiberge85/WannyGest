@@ -134,6 +134,34 @@
 </div>
 </form>
 
+{# ---------- Pièces justificatives (phase 7) ---------- #}
+<div class="card" style="margin-bottom:30px"><div class="card-header"><h3>📎 Pièces justificatives</h3></div><div class="card-body">
+{% if dossier %}
+    <form method="post" action="/financement/{{ dossier.id }}/document/add" enctype="multipart/form-data" style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-bottom:12px;padding:10px;background:#f7faf9;border-radius:8px">
+        <div style="flex:1;min-width:180px"><label style="font-size:11px">Catégorie</label>
+            <select name="categorie" style="width:100%">{% for c in doc_categories %}<option value="{{ c }}">{{ c }}</option>{% endfor %}</select></div>
+        <div style="flex:2;min-width:200px"><label style="font-size:11px">Fichier (PDF, image, Word, Excel)</label>
+            <input type="file" name="piece" required style="width:100%"></div>
+        <button type="submit" class="btn btn-sm btn-primary">➕ Ajouter la pièce</button>
+    </form>
+    {% if documents %}
+    <div class="table-wrap"><table>
+    <thead><tr><th>Catégorie</th><th>Fichier</th><th>Ajouté le</th><th>Actions</th></tr></thead>
+    <tbody>{% for doc in documents %}<tr>
+        <td style="font-size:12px"><strong>{{ doc.categorie }}</strong></td>
+        <td style="font-size:12px"><a href="/{{ doc.chemin }}" target="_blank">{{ doc.nom }}</a></td>
+        <td style="font-size:11px;color:#888">{{ (doc.created_at or '')[:16]|replace('T',' ') }}</td>
+        <td>
+            <a href="/{{ doc.chemin }}" target="_blank" class="btn btn-sm" style="background:#e3f2fd;color:#1565c0;font-size:9px">👁️</a>
+            <form method="post" action="/financement/{{ dossier.id }}/document/{{ doc.id }}/delete" style="display:inline" onsubmit="return confirm('Supprimer cette pièce ?')">
+                <button type="submit" class="btn btn-sm" style="background:#fde8e8;color:#c53030;font-size:9px">🗑️</button></form>
+        </td></tr>{% endfor %}</tbody></table></div>
+    {% else %}<p style="color:#999;font-size:12px">Aucune pièce jointe pour l'instant. Ajoutez les justificatifs attendus ci-dessus.</p>{% endif %}
+{% else %}
+    <p style="color:#888;font-size:12px">💾 Enregistrez d'abord le dossier pour pouvoir y joindre des pièces justificatives.</p>
+{% endif %}
+</div></div>
+
 <script id="garData" type="application/json">{{ (data.garanties or [])|tojson }}</script>
 <script>
 function garRow(t, v, dsc){
