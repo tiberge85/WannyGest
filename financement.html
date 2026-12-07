@@ -86,6 +86,12 @@
     <div style="margin-top:6px;color:#999;font-style:italic">La génération des documents et les analyses financières complètes seront activées dans la prochaine étape du module.</div>
 </div></div>
 
+<div class="card" style="margin-bottom:12px;background:#eef7f5;border:1px solid #cde7e1"><div class="card-body" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+    <button type="button" class="btn btn-sm" style="background:#1A7A6D;color:#fff" onclick="finAutofill()">🔄 Pré-remplir les chiffres depuis la comptabilité</button>
+    <span style="font-size:11px;color:#1A7A6D">Récupère automatiquement CA, créances, dettes, trésorerie, revenus et charges depuis WannyGest. Les valeurs restent modifiables.</span>
+    <span id="finAutoMsg" style="font-size:11px;color:#2e7d32;font-weight:600"></span>
+</div></div>
+
 <form method="post" action="{% if dossier %}/financement/{{ dossier.id }}/save{% else %}/financement/save{% endif %}">
 <input type="hidden" name="credit_type" value="{{ ctype }}">
 
@@ -141,6 +147,18 @@ function garRow(t, v, dsc){
     document.getElementById('garList').appendChild(row);
 }
 function addGar(){ garRow('','',''); }
+function finAutofill(){
+    var msg = document.getElementById('finAutoMsg'); msg.textContent = '⏳ Récupération...';
+    fetch('/financement/autofill').then(function(r){ return r.json(); }).then(function(d){
+        if(!d || !d.ok){ msg.textContent = 'Aucune donnée disponible.'; return; }
+        var vals = d.values || {}, src = d.sources || {}, n = 0;
+        Object.keys(vals).forEach(function(k){
+            var el = document.querySelector('[name="'+k+'"]');
+            if(el){ el.value = vals[k]; el.style.background = '#eafaf1'; el.title = 'Auto : ' + (src[k]||'comptabilité'); n++; }
+        });
+        msg.textContent = n ? ('✅ ' + n + ' champ(s) pré-rempli(s) depuis la comptabilité — vérifiez et ajustez.') : 'Aucune donnée comptable exploitable pour le moment.';
+    }).catch(function(){ msg.textContent = 'Erreur lors de la récupération.'; });
+}
 (function(){
     var g=[]; try{ g=JSON.parse(document.getElementById('garData').textContent||'[]'); }catch(e){}
     if(g && g.length){ g.forEach(function(x){ garRow(x.type||'', x.valeur||'', x.desc||''); }); }

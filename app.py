@@ -52601,6 +52601,14 @@ def financement_nouveau_type(ctype):
     if ctype not in FIN_CREDIT_TYPES:
         flash("Type de financement inconnu", "error"); return redirect('/financement/nouveau')
     data = _fin_prefill(ctype)
+    # Pré-remplissage auto des chiffres depuis la comptabilité (valeurs modifiables)
+    try:
+        _conn = _gdb(); _av, _asrc = _fin_autofill(_conn); _conn.close()
+        for _k, _v in _av.items():
+            if _k in data and not data.get(_k):
+                data[_k] = str(_v)
+    except Exception:
+        pass
     cfg = FIN_CREDIT_TYPES[ctype]
     return render_template('financement.html', page='financement', mode='form', dossier=None,
                            ctype=ctype, cfg=cfg, sections=_fin_sections_with_values(ctype, data),
@@ -53229,3 +53237,108 @@ def financement_xlsx(did):
     out = _io.BytesIO(); wb.save(out); out.seek(0)
     return send_file(out, as_attachment=True, download_name="Modele_Financier_" + X['reference'] + ".xlsx",
                      mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+
+# ==================== WANNYGEST FINANCEMENT — BRANCHEMENT COMPTABLE / PRÉ-REMPLISSAGE AUTO (v235, phase 5) ====================
+# Agrégations défensives : chaque métrique isolée, tables testées avant lecture.
+# Les valeurs proposées sont des SUGGESTIONS modifiables (principe : manuel + auto).
+
+def _fin_tbl_exists(conn, name):
+    try:
+        return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+    except Exception:
+        return False
+
+def _fin_scalar(conn, sql, params=()):
+    try:
+        r = conn.execute(sql, params).fetchone()
+        if r and r[0] is not None:
+            return float(r[0])
+    except Exception:
+        pass
+    return None
+
+def _fin_autofill(conn):
+    """Calcule des suggestions de chiffres financiers à partir des données existantes.
+    Retourne (values, sources) : values = {champ: nombre}, sources = {champ: libellé d'origine}."""
+    values = {}; sources = {}
+    now = datetime.now()
+    y0, y1, y2 = now.year, now.year - 1, now.year - 2
+
+    # --- Chiffre d'affaires par année (facturation) ---
+    if _fin_tbl_exists(conn, 'invoices'):
+        for champ, yr in (('ca_n', y0), ('ca_n1', y1), ('ca_n2', y2)):
+            v = _fin_scalar(conn,
+                "SELECT SUM(COALESCE(total_ttc, amount, 0)) FROM invoices "
+                "WHERE strftime('%Y', COALESCE(sent_at, created_at)) = ? "
+                "AND (status IS NULL OR LOWER(status) NOT IN ('annule','annulee','cancelled','brouillon','draft'))",
+                (str(yr),))
+            if v and v > 0:
+                values[champ] = round(v); sources[champ] = 'Facturation ' + str(yr) + ' (factures)'
+
+    # --- Créances clients (soldes dus) ---
+    if _fin_tbl_exists(conn, 'creances_invoices'):
+        v = _fin_scalar(conn, "SELECT SUM(solde_du) FROM creances_invoices WHERE COALESCE(solde_du,0) > 0")
+        if v and v > 0:
+            values['total_creances'] = round(v); sources['total_creances'] = 'Créances non soldées'
+    if 'total_creances' not in values and _fin_tbl_exists(conn, 'invoices'):
+        v = _fin_scalar(conn,
+            "SELECT SUM(COALESCE(total_ttc, amount, 0)) FROM invoices "
+            "WHERE (paid_at IS NULL OR paid_at='') AND (status IS NULL OR LOWER(status) NOT IN ('paid','paye','payee','annule','cancelled'))")
+        if v and v > 0:
+            values['total_creances'] = round(v); sources['total_creances'] = 'Factures non réglées'
+
+    # --- Dettes fournisseurs (achats - paiements) ---
+    if _fin_tbl_exists(conn, 'supplier_purchases'):
+        achats = _fin_scalar(conn, "SELECT SUM(COALESCE(montant_total,0)) FROM supplier_purchases") or 0
+        regles = _fin_scalar(conn, "SELECT SUM(COALESCE(montant,0)) FROM supplier_payments") or 0 if _fin_tbl_exists(conn, 'supplier_payments') else 0
+        dette = achats - regles
+        if achats > 0 and dette > 0:
+            values['total_dettes'] = round(dette); sources['total_dettes'] = 'Achats fournisseurs non réglés'
+
+    # --- Trésorerie disponible (banques + caisse) ---
+    treso = 0.0; has_treso = False
+    if _fin_tbl_exists(conn, 'bank_accounts'):
+        v = _fin_scalar(conn, "SELECT SUM(COALESCE(current_balance,0)) FROM bank_accounts WHERE (status IS NULL OR LOWER(status) NOT IN ('closed','ferme','fermee'))")
+        if v is not None:
+            treso += v; has_treso = True
+    if _fin_tbl_exists(conn, 'caisse_entrees'):
+        ent = _fin_scalar(conn, "SELECT SUM(COALESCE(montant,0)) FROM caisse_entrees") or 0
+        sor = _fin_scalar(conn, "SELECT SUM(COALESCE(montant_paye, montant,0)) FROM caisse_sorties WHERE (status IS NULL OR LOWER(status) NOT IN ('refuse','refusee','rejete','annule'))") or 0 if _fin_tbl_exists(conn, 'caisse_sorties') else 0
+        if ent or sor:
+            treso += (ent - sor); has_treso = True
+    if has_treso and treso > 0:
+        values['tresorerie'] = round(treso); sources['tresorerie'] = 'Soldes banques + caisse'
+
+    # --- Revenus mensuels moyens (encaissements 12 mois) ---
+    if _fin_tbl_exists(conn, 'caisse_entrees'):
+        v = _fin_scalar(conn, "SELECT SUM(COALESCE(montant,0)) FROM caisse_entrees WHERE COALESCE(date, created_at) >= date('now','-12 months')")
+        if v and v > 0:
+            values['revenus_mensuels'] = round(v / 12.0); sources['revenus_mensuels'] = 'Encaissements caisse / 12 mois'
+    if 'revenus_mensuels' not in values and values.get('ca_n'):
+        values['revenus_mensuels'] = round(values['ca_n'] / 12.0); sources['revenus_mensuels'] = 'CA annuel / 12'
+
+    # --- Charges mensuelles moyennes (décaissements + dépenses 12 mois) ---
+    charges = 0.0; has_charges = False
+    if _fin_tbl_exists(conn, 'caisse_sorties'):
+        v = _fin_scalar(conn, "SELECT SUM(COALESCE(montant_paye, montant,0)) FROM caisse_sorties WHERE COALESCE(created_at) >= date('now','-12 months') AND (status IS NULL OR LOWER(status) NOT IN ('refuse','refusee','rejete','annule'))")
+        if v:
+            charges += v; has_charges = True
+    if _fin_tbl_exists(conn, 'expenses'):
+        v = _fin_scalar(conn, "SELECT SUM(COALESCE(amount,0)) FROM expenses WHERE COALESCE(date, created_at) >= date('now','-12 months')")
+        if v:
+            charges += v; has_charges = True
+    if has_charges and charges > 0:
+        values['charges_mensuelles'] = round(charges / 12.0); sources['charges_mensuelles'] = 'Décaissements + dépenses / 12 mois'
+
+    return values, sources
+
+@app.route('/financement/autofill')
+@permission_required_any('financement', 'comptabilite', 'compta_pro', 'admin')
+def financement_autofill():
+    conn = _gdb()
+    try:
+        values, sources = _fin_autofill(conn)
+    finally:
+        conn.close()
+    return jsonify({'ok': True, 'values': values, 'sources': sources})
