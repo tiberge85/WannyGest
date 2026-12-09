@@ -1922,5 +1922,66 @@ window.fillClientCode = function(codeEl, opts){
   }catch(e){}
 })();
 </script>
+
+<!-- v242 : FILTRE DE RECHERCHE UNIVERSEL — ajouté automatiquement à tous les tableaux (.table-wrap) -->
+<style>
+  .auto-filter-bar{display:flex;align-items:center;gap:10px;margin:0 0 10px;flex-wrap:wrap}
+  .auto-filter-bar input{flex:1;min-width:220px;max-width:460px;padding:8px 12px;border:1.5px solid #d8dedc;border-radius:8px;font-size:13px;background:#fff}
+  .auto-filter-bar input:focus{outline:none;border-color:#1A7A6D;box-shadow:0 0 0 3px rgba(26,122,109,.12)}
+  .auto-filter-bar .afc{font-size:12px;color:#6c7a7d;font-weight:600;white-space:nowrap}
+  .auto-filter-bar .afc.empty{display:none}
+  @media print{.auto-filter-bar{display:none}}
+</style>
+<script>
+(function(){
+  function norm(s){ try{ return (s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,''); }catch(e){ return (s||'').toLowerCase(); } }
+  function hasOwnSearch(ref){
+    // évite le doublon si la page a déjà son propre champ de recherche juste au-dessus du tableau
+    var el=ref.previousElementSibling, hops=0;
+    while(el && hops<3){
+      if(el.querySelector && el.querySelector('input[type=search],input[type=text],select')) return true;
+      if(el.tagName==='FORM' || el.tagName==='INPUT' || el.tagName==='SELECT') return true;
+      el=el.previousElementSibling; hops++;
+    }
+    return false;
+  }
+  function attach(table){
+    try{
+      if(!table || table.dataset.autofilter) return;
+      if(table.closest('form')) return;                 // tableaux de saisie/édition
+      if(table.closest('.no-auto-filter')) return;
+      var tbody=table.tBodies && table.tBodies[0]; if(!tbody) return;
+      var rows=tbody.rows; if(!rows || rows.length<5) return;   // seulement les listes
+      var ref=table.closest('.table-wrap') || table;
+      if(hasOwnSearch(ref)) return;
+      table.dataset.autofilter='1';
+      var bar=document.createElement('div'); bar.className='auto-filter-bar';
+      var input=document.createElement('input'); input.type='search';
+      input.placeholder='🔎 Rechercher dans le tableau…';
+      var cnt=document.createElement('span'); cnt.className='afc empty';
+      bar.appendChild(input); bar.appendChild(cnt);
+      ref.parentNode.insertBefore(bar, ref);
+      var run=function(){
+        var q=norm(input.value), n=0, tot=0;
+        for(var i=0;i<tbody.rows.length;i++){
+          var r=tbody.rows[i];
+          if(r.dataset && r.dataset.afSkip) continue;
+          tot++;
+          var show = !q || norm(r.textContent).indexOf(q)>-1;
+          r.style.display = show?'':'none';
+          if(show) n++;
+        }
+        if(q){ cnt.textContent=n+' / '+tot+' ligne(s)'; cnt.className='afc'; }
+        else { cnt.textContent=''; cnt.className='afc empty'; }
+      };
+      input.addEventListener('input', run);
+    }catch(e){}
+  }
+  function init(){
+    try{ document.querySelectorAll('.table-wrap > table, table.searchable').forEach(attach); }catch(e){}
+  }
+  if(document.readyState!=='loading') init(); else document.addEventListener('DOMContentLoaded', init);
+})();
+</script>
 </body>
 </html>
