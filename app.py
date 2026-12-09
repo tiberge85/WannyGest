@@ -53840,11 +53840,13 @@ def suivi_commercial():
     vue = request.args.get('vue', '').strip()  # '' = tous, 'relancer' = à relancer
     rows = _suivi_load(statut, commercial, q)
     stats, perf = _suivi_stats(rows)
+    refus_stats = _suivi_refus_stats()
     commerciaux = sorted(set(r.get('commercial') or '—' for r in rows))
     if vue == 'relancer':
         rows = [r for r in rows if r.get('a_relancer')]
     return render_template('suivi_commercial.html', page='suivi_commercial', mode='dashboard',
                            dossiers=rows[:500], stats=stats, perf=perf, statut_meta=DEVIS_STATUT_META,
+                           refus_stats=refus_stats,
                            commerciaux=commerciaux, f_statut=statut, f_commercial=commercial, f_q=q, vue=vue,
                            fmt=_visa_fmt)
 
@@ -53866,9 +53868,10 @@ def suivi_commercial_devis(did):
     row['statut_color'] = DEVIS_STATUT_META.get(st, (st, '#607d8b'))[1]
     row['commercial'] = _suivi_commercial_name(row, users_map)
     row['montant'] = _visa_num(row.get('total_ttc'))
+    motif_refus = next((a for a in actions if a.get('type') == 'Motif de refus'), None)
     return render_template('suivi_commercial.html', page='suivi_commercial', mode='detail',
                            devis=row, actions=actions, action_types=DEVIS_ACTION_TYPES,
-                           refus_motifs=DEVIS_REFUS_MOTIFS, fmt=_visa_fmt,
+                           refus_motifs=DEVIS_REFUS_MOTIFS, motif_refus=motif_refus, fmt=_visa_fmt,
                            now=datetime.now().strftime('%Y-%m-%d'))
 
 @app.route('/suivi-commercial/devis/<int:did>/action/add', methods=['POST'])
@@ -53896,3 +53899,155 @@ def suivi_commercial_action_delete(aid):
     conn.commit(); conn.close()
     flash("Action supprimée.", "success")
     return redirect('/suivi-commercial/devis/' + str(did) if did else '/suivi-commercial')
+
+
+# ==================== SUIVI COMMERCIAL — MOTIFS DE REFUS + RAPPORTS PDF/EXCEL (v239) ====================
+
+def _suivi_refus_stats():
+    """Statistiques des motifs de refus (depuis devis_actions type='Motif de refus')."""
+    out = []
+    try:
+        conn = _gdb(); _ensure_devis_actions(conn)
+        rows = conn.execute("SELECT resume AS motif, COUNT(*) nb FROM devis_actions WHERE type='Motif de refus' GROUP BY resume ORDER BY nb DESC").fetchall()
+        conn.close()
+        out = [(r['motif'] or 'Non précisé', r['nb']) for r in rows]
+    except Exception:
+        pass
+    return out
+
+@app.route('/suivi-commercial/devis/<int:did>/refus', methods=['POST'])
+@permission_required_any('proforma_edit', 'commercial', 'responsable_commercial', 'comptabilite', 'admin')
+def suivi_commercial_refus(did):
+    motif = (request.form.get('motif', '') or 'Autre').strip()
+    commentaire = (request.form.get('commentaire', '') or '').strip()
+    conn = _gdb(); _ensure_devis_actions(conn)
+    # un seul motif par devis : on remplace l'existant
+    conn.execute("DELETE FROM devis_actions WHERE devis_id=? AND type='Motif de refus'", (did,))
+    conn.execute("INSERT INTO devis_actions (devis_id, type, resume, resultat, created_by, created_at) VALUES (?,?,?,?,?,?)",
+                 (did, 'Motif de refus', motif, commentaire, session.get('user_id'), datetime.now().isoformat()))
+    conn.commit(); conn.close()
+    flash("Motif de refus enregistré.", "success")
+    return redirect('/suivi-commercial/devis/' + str(did))
+
+@app.route('/suivi-commercial/rapport.<fmt>')
+@permission_required_any('proforma_edit', 'proforma_view', 'commercial', 'responsable_commercial', 'comptabilite', 'admin')
+def suivi_commercial_rapport(fmt):
+    statut = request.args.get('statut', '').strip()
+    commercial = request.args.get('commercial', '').strip()
+    q = request.args.get('q', '').strip()
+    rows = _suivi_load(statut, commercial, q)
+    stats, perf = _suivi_stats(rows)
+    refus = _suivi_refus_stats()
+    a_relancer = [r for r in rows if r.get('a_relancer')]
+    p = get_doc_params()
+    societe = p.get('company_name', 'RAMYA TECHNOLOGIE & INNOVATION')
+    today = datetime.now().strftime('%d/%m/%Y')
+    import io as _io
+
+    if fmt == 'xlsx':
+        import openpyxl
+        from openpyxl.styles import Font, PatternFill, Alignment
+        wb = openpyxl.Workbook()
+        DARK = PatternFill('solid', fgColor='1A3A5C'); white = Font(color='FFFFFF', bold=True)
+        money = '# ##0 "F"'
+        ws = wb.active; ws.title = 'Synthèse'
+        ws['A1'] = 'Rapport commercial — ' + societe; ws['A1'].font = Font(bold=True, size=13, color='1A7A6D')
+        ws['A2'] = 'Édité le ' + today
+        syn = [('Devis (total)', stats['total']), ('Envoyés', stats['envoye']), ('En attente', stats['en_attente']),
+               ('Acceptés', stats['accepte']), ('Refusés', stats['refuse']), ('À relancer', stats['a_relancer']),
+               ('Taux de conversion (%)', stats['taux_conversion']),
+               ('Montant émis', stats['montant_emis']), ('Montant accepté', stats['montant_accepte']),
+               ('CA potentiel en cours', stats['ca_potentiel'])]
+        r = 4
+        for k, v in syn:
+            ws.cell(r, 1, k); c = ws.cell(r, 2, v)
+            if 'Montant' in k or 'CA' in k: c.number_format = money
+            r += 1
+        ws.column_dimensions['A'].width = 28; ws.column_dimensions['B'].width = 18
+        # Performance commerciaux
+        ps = wb.create_sheet('Performance')
+        for i, h in enumerate(['Commercial', 'Devis', 'Acceptés', 'Refusés', 'Taux %', 'Montant gagné'], 1):
+            cc = ps.cell(1, i, h); cc.fill = DARK; cc.font = white
+        rr = 2
+        for c, pp in perf:
+            ps.cell(rr, 1, c); ps.cell(rr, 2, pp['nb']); ps.cell(rr, 3, pp['accepte']); ps.cell(rr, 4, pp['refuse'])
+            ps.cell(rr, 5, pp['taux']); cc = ps.cell(rr, 6, pp['montant_accepte']); cc.number_format = money; rr += 1
+        for col, w in zip('ABCDEF', [24, 10, 10, 10, 10, 16]): ps.column_dimensions[col].width = w
+        # Motifs de refus
+        ms = wb.create_sheet('Motifs de refus')
+        ms.cell(1, 1, 'Motif').fill = DARK; ms.cell(1, 1).font = white; ms.cell(1, 2, 'Nombre').fill = DARK; ms.cell(1, 2).font = white
+        rr = 2
+        for m, n in refus:
+            ms.cell(rr, 1, m); ms.cell(rr, 2, n); rr += 1
+        ms.column_dimensions['A'].width = 34; ms.column_dimensions['B'].width = 12
+        # Liste devis
+        ls = wb.create_sheet('Devis')
+        for i, h in enumerate(['Réf', 'Client', 'Objet', 'Commercial', 'Montant TTC', 'Statut', 'À relancer'], 1):
+            cc = ls.cell(1, i, h); cc.fill = DARK; cc.font = white
+        rr = 2
+        for d in rows:
+            ls.cell(rr, 1, d.get('reference')); ls.cell(rr, 2, d.get('client_name')); ls.cell(rr, 3, d.get('objet'))
+            ls.cell(rr, 4, d.get('commercial')); cc = ls.cell(rr, 5, d.get('montant')); cc.number_format = money
+            ls.cell(rr, 6, d.get('statut_label')); ls.cell(rr, 7, d.get('relance_raison') if d.get('a_relancer') else ''); rr += 1
+        for col, w in zip('ABCDEFG', [18, 22, 30, 16, 15, 14, 28]): ls.column_dimensions[col].width = w
+        out = _io.BytesIO(); wb.save(out); out.seek(0)
+        return send_file(out, as_attachment=True, download_name='Rapport_commercial_' + datetime.now().strftime('%Y%m%d') + '.xlsx',
+                         mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+    # PDF
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    GREEN = colors.HexColor('#1A7A6D'); DARK = colors.HexColor('#1a3a5c')
+    out = _io.BytesIO()
+    doc = SimpleDocTemplate(out, pagesize=A4, leftMargin=14*mm, rightMargin=14*mm, topMargin=14*mm, bottomMargin=14*mm)
+    ss = getSampleStyleSheet()
+    h_t = ParagraphStyle('t', parent=ss['Title'], fontSize=15, textColor=DARK)
+    h_s = ParagraphStyle('s', parent=ss['Heading2'], fontSize=11, textColor=GREEN, spaceBefore=10, spaceAfter=3)
+    nrm = ParagraphStyle('n', parent=ss['Normal'], fontSize=9)
+    sm = ParagraphStyle('sm', parent=ss['Normal'], fontSize=7.5, textColor=colors.HexColor('#666'))
+    st = []
+    st.append(Paragraph(societe, ParagraphStyle('co', parent=nrm, fontSize=12, textColor=GREEN, fontName='Helvetica-Bold')))
+    st.append(Paragraph('RAPPORT COMMERCIAL DES DEVIS', h_t))
+    st.append(Paragraph('Édité le ' + today + (' — Commercial : ' + commercial if commercial else '') + (' — Statut : ' + statut if statut else ''), sm))
+
+    def _grid(data, widths, head=True):
+        t = Table(data, colWidths=widths, repeatRows=1 if head else 0)
+        style = [('GRID', (0,0), (-1,-1), 0.3, colors.HexColor('#cfd8dc')), ('FONTSIZE', (0,0), (-1,-1), 8),
+                 ('TOPPADDING', (0,0), (-1,-1), 2), ('BOTTOMPADDING', (0,0), (-1,-1), 2), ('VALIGN', (0,0), (-1,-1), 'TOP')]
+        if head:
+            style += [('BACKGROUND', (0,0), (-1,0), DARK), ('TEXTCOLOR', (0,0), (-1,0), colors.white), ('FONTNAME', (0,0), (-1,0), 'Helvetica-Bold')]
+        t.setStyle(TableStyle(style)); return t
+
+    st.append(Paragraph('Synthèse', h_s))
+    st.append(_grid([
+        ['Indicateur', 'Valeur'],
+        ['Devis (total)', str(stats['total'])], ['Envoyés', str(stats['envoye'])], ['En attente', str(stats['en_attente'])],
+        ['Acceptés', str(stats['accepte'])], ['Refusés', str(stats['refuse'])], ['À relancer', str(stats['a_relancer'])],
+        ['Taux de conversion', str(stats['taux_conversion']) + ' %'],
+        ['Montant émis', _visa_fmt(stats['montant_emis']) + ' F'],
+        ['Montant accepté', _visa_fmt(stats['montant_accepte']) + ' F'],
+        ['CA potentiel en cours', _visa_fmt(stats['ca_potentiel']) + ' F'],
+    ], [90*mm, 92*mm]))
+
+    st.append(Paragraph('Performance par commercial', h_s))
+    pdata = [['Commercial', 'Devis', 'Acceptés', 'Refusés', 'Taux', 'Montant gagné']]
+    for c, pp in perf:
+        pdata.append([c, str(pp['nb']), str(pp['accepte']), str(pp['refuse']), str(pp['taux']) + ' %', _visa_fmt(pp['montant_accepte']) + ' F'])
+    st.append(_grid(pdata, [52*mm, 20*mm, 22*mm, 22*mm, 20*mm, 46*mm]))
+
+    if refus:
+        st.append(Paragraph('Motifs de refus (pertes commerciales)', h_s))
+        st.append(_grid([['Motif', 'Nombre']] + [[m, str(n)] for m, n in refus], [140*mm, 42*mm]))
+
+    if a_relancer:
+        st.append(Paragraph('Devis à relancer (' + str(len(a_relancer)) + ')', h_s))
+        rdata = [['Réf', 'Client', 'Montant', 'Raison']]
+        for d in a_relancer[:40]:
+            rdata.append([d.get('reference') or '', (d.get('client_name') or '')[:22], _visa_fmt(d.get('montant')) + ' F', (d.get('relance_raison') or '')[:40]])
+        st.append(_grid(rdata, [38*mm, 50*mm, 34*mm, 60*mm]))
+
+    doc.build(st); out.seek(0)
+    return send_file(out, as_attachment=True, download_name='Rapport_commercial_' + datetime.now().strftime('%Y%m%d') + '.pdf', mimetype='application/pdf')

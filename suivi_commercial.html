@@ -2,7 +2,11 @@
 
 {% if mode == 'dashboard' %}
 <div class="page-header"><h1>📊 Suivi commercial des devis</h1>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+    <a href="/suivi-commercial/rapport.pdf?statut={{ f_statut }}&commercial={{ f_commercial }}&q={{ f_q }}" target="_blank" class="btn btn-sm" style="background:#1565c0;color:#fff">📄 Rapport PDF</a>
+    <a href="/suivi-commercial/rapport.xlsx?statut={{ f_statut }}&commercial={{ f_commercial }}&q={{ f_q }}" class="btn btn-sm" style="background:#2e7d32;color:#fff">📊 Rapport Excel</a>
     <a href="/devis/new" class="btn btn-primary btn-sm">+ Nouveau devis</a>
+    </div>
 </div>
 <div style="font-size:12px;color:#888;margin-bottom:14px">Pilotez vos devis : relances à faire, taux de conversion et performance commerciale — sur vos devis réels.</div>
 
@@ -30,6 +34,19 @@
     <td style="text-align:center;color:#2e7d32">{{ p.accepte }}</td><td style="text-align:center;color:#c53030">{{ p.refuse }}</td>
     <td style="text-align:center;font-weight:700">{{ p.taux }} %</td><td style="text-align:right;font-weight:700">{{ fmt(p.montant_accepte) }} F</td>
 </tr>{% endfor %}</tbody></table></div></div></div>
+{% endif %}
+
+{% if refus_stats %}
+<div class="card" style="margin-bottom:16px"><div class="card-header"><h3>❌ Motifs de refus (pertes commerciales)</h3></div><div class="card-body">
+{% set rmax = refus_stats[0][1] %}
+{% for m, n in refus_stats %}
+<div style="display:flex;align-items:center;gap:8px;margin-bottom:5px">
+    <div style="width:230px;font-size:12px">{{ m }}</div>
+    <div style="flex:1;background:#f0f0f0;border-radius:4px;height:16px"><div style="width:{{ (n / rmax * 100)|round(0, 'floor') }}%;background:#c53030;height:16px;border-radius:4px"></div></div>
+    <div style="width:30px;text-align:right;font-weight:700;font-size:12px">{{ n }}</div>
+</div>
+{% endfor %}
+</div></div>
 {% endif %}
 
 <form method="get" action="/suivi-commercial" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:flex-end">
@@ -74,6 +91,20 @@
     {% if devis.expiry_date %}<div><div style="font-size:11px;color:#888">Validité</div>{{ devis.expiry_date[:10] }}</div>{% endif %}
     <div style="margin-left:auto"><a href="/devis/preview/{{ devis.id }}" class="btn btn-sm" style="background:#e3f2fd;color:#1565c0">Ouvrir le devis</a></div>
 </div></div>
+
+{% if devis.status == 'refuse' %}
+<div class="card" style="margin-bottom:12px;border:1px solid #f5c6c6"><div class="card-header" style="background:#fdeaea"><h3>❌ Motif de refus</h3></div><div class="card-body">
+    {% if motif_refus %}
+    <div style="font-size:13px">Motif enregistré : <strong>{{ motif_refus.resume }}</strong>{% if motif_refus.resultat %} — {{ motif_refus.resultat }}{% endif %}
+        <span style="color:#888;font-size:11px">(modifiable ci-dessous)</span></div>
+    {% endif %}
+    <form method="post" action="/suivi-commercial/devis/{{ devis.id }}/refus" style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:8px">
+        <div style="flex:1;min-width:200px"><label style="font-size:11px">Motif</label><select name="motif" style="width:100%">{% for m in refus_motifs %}<option value="{{ m }}" {% if motif_refus and motif_refus.resume == m %}selected{% endif %}>{{ m }}</option>{% endfor %}</select></div>
+        <div style="flex:2;min-width:200px"><label style="font-size:11px">Commentaire (optionnel)</label><input name="commentaire" value="{{ motif_refus.resultat if motif_refus else '' }}" style="width:100%"></div>
+        <button type="submit" class="btn btn-sm" style="background:#c53030;color:#fff">Enregistrer le motif</button>
+    </form>
+</div></div>
+{% endif %}
 
 <div class="card" style="margin-bottom:12px"><div class="card-header"><h3>➕ Enregistrer une action / relance</h3></div><div class="card-body">
 <form method="post" action="/suivi-commercial/devis/{{ devis.id }}/action/add">
