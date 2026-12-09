@@ -113,6 +113,7 @@
             <div style="flex:0 0 60px"><label style="font-size:11px">Qté</label><input type="number" name="item_1_qty" value="1" min="1"></div>
             <div style="flex:0 0 100px"><label style="font-size:11px">Prix unit.</label><input type="number" name="item_1_prix" id="prix_1" step="1" value="0"></div>
             <div style="flex:0 0 80px"><label style="font-size:11px">Remise</label><input type="number" name="item_1_remise" value="0"></div>
+            <div style="flex:0 0 110px"><label style="font-size:11px">Prix total</label><div class="line-total" style="font-weight:700;color:#1a3a5c;padding:9px 6px;text-align:right;background:#f4f7f6;border-radius:7px">0 F</div></div>
         </div>
     </div>
     <datalist id="stockList">{% for s in stock_items %}<option value="{{ s.name }}">{% endfor %}</datalist>
@@ -182,7 +183,10 @@
         var totalHt = 0;
         document.querySelectorAll('#items .item-row').forEach(function(row){
             var q = num(byName(row,'_qty')), p = num(byName(row,'_prix')), r = num(byName(row,'_remise'));
-            totalHt += q*p - r;
+            var lineTot = q*p - r;
+            totalHt += lineTot;
+            var lt = row.querySelector('.line-total');
+            if(lt){ lt.textContent = fmt(lineTot); }
         });
         var mo = num(document.querySelector('input[name="main_oeuvre"]'));
         var pf = num(document.querySelector('input[name="petites_fournitures"]'));
@@ -262,6 +266,7 @@ function addItem() {
         <div style="flex:0 0 60px"><input type="number" name="item_${itemCount}_qty" value="1" min="1"></div>
         <div style="flex:0 0 100px"><input type="number" name="item_${itemCount}_prix" id="prix_${itemCount}" step="1" value="0"></div>
         <div style="flex:0 0 80px"><input type="number" name="item_${itemCount}_remise" value="0"></div>
+        <div style="flex:0 0 110px"><div class="line-total" style="font-weight:700;color:#1a3a5c;padding:9px 6px;text-align:right;background:#f4f7f6;border-radius:7px">0 F</div></div>
         <button type="button" onclick="this.closest('.item-row').remove(); if(window._recalcDevis)window._recalcDevis();" style="background:none;border:none;color:#c53030;cursor:pointer;font-size:18px;padding:4px">×</button>
     </div>`;
     document.getElementById('items').insertAdjacentHTML('beforeend', html);

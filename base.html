@@ -799,6 +799,7 @@
                     {% endif %}
                     {% if 'fournisseurs' in permissions or 'admin' in permissions or 'mg_view' in permissions or 'achats' in permissions %}
                     <a href="/fournisseurs" class="{% if page in ('fournisseurs_list','fournisseur_detail','purchase_detail') %}active{% endif %}">📋 Liste des fournisseurs</a>
+                    {% if 'admin' in permissions %}<a href="/fournisseurs/doublons" class="{% if page == 'fournisseurs_doublons' %}active{% endif %}">🔁 Fournisseurs en double</a>{% endif %}
                     {% endif %}
                     {% if mg_core %}
                     <a href="/mg/paiements" class="{% if page == 'mg_paiements' %}active{% endif %}">💵 Paiements fournisseurs</a>

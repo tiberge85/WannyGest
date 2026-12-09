@@ -94,10 +94,26 @@
     <!-- entretien / dépannage → fiche d'intervention -->
     <div id="dmInterWrap" style="margin-top:10px">
         <label style="font-size:12px;color:#555">🔧 Fiche d'intervention concernée <span style="font-size:10px;color:#888">(rattachée pour le suivi comptable)</span></label>
+        <input type="text" id="dmInterSearch" placeholder="🔎 Rechercher (réf, titre, client)..." oninput="dmInterFilter(this.value)" style="width:100%;padding:7px;border:1.5px solid #ddd;border-radius:6px;margin:4px 0;font-size:12px">
         <select name="intervention_id" id="dmInter" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:6px">
             <option value="">— Choisir une intervention —</option>
             {% for iv in interventions_list or [] %}<option value="{{ iv.id }}">{{ iv.reference or ('#' ~ iv.id) }} · {{ (iv.title or '')|truncate(30) }}{% if iv.client_name %} — {{ iv.client_name }}{% endif %}{% if iv.scheduled_date %} ({{ iv.scheduled_date }}){% endif %}</option>{% endfor %}
         </select>
+        <script>
+        (function(){
+            var sel=document.getElementById('dmInter'); if(!sel) return;
+            window._dmInterAll=[].slice.call(sel.options).map(function(o){return {v:o.value,t:o.text};});
+            window.dmInterFilter=function(q){
+                q=(q||'').toLowerCase().trim(); var cur=sel.value; sel.innerHTML='';
+                window._dmInterAll.forEach(function(o){
+                    if(o.v==='' || o.t.toLowerCase().indexOf(q)>-1){
+                        var op=document.createElement('option'); op.value=o.v; op.text=o.t; sel.appendChild(op);
+                    }
+                });
+                if([].slice.call(sel.options).some(function(o){return o.value===cur;})) sel.value=cur;
+            };
+        })();
+        </script>
     </div>
     <!-- projet neuf → projet obligatoire -->
     <div id="dmProjWrap" style="margin-top:10px;display:none">
