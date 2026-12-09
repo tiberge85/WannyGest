@@ -53468,3 +53468,431 @@ def _fin_migrate_visa(conn):
             except Exception:
                 pass
             continue
+
+
+# ==================== WANNYGEST FINANCEMENT — OCR / EXTRACTION + ASSISTANT IA (v237, phases 8+9) ====================
+# Principes :
+#  - L'extraction propose des montants/dates DÉTECTÉS, à valider manuellement (jamais intégrés d'office).
+#  - L'IA est ACTIVABLE (clé API requise), DÉSACTIVÉE par défaut, et ne rédige qu'à partir des chiffres fournis.
+
+# ---------- OCR / Extraction de documents ----------
+import re as _re
+
+def _fin_doc_abspath(rel):
+    import os
+    return os.path.join(app.config['UPLOAD_FOLDER'], (rel or '').replace('uploads/', '', 1))
+
+def _fin_extract_text(abs_path, ext):
+    """Extrait le texte d'un document. Retourne (texte, methode). Défensif."""
+    ext = (ext or '').lower()
+    try:
+        if ext == '.pdf':
+            txt = ''
+            try:
+                import pypdf
+                r = pypdf.PdfReader(abs_path)
+                for pg in r.pages:
+                    txt += (pg.extract_text() or '') + '\n'
+            except Exception:
+                txt = ''
+            if txt.strip():
+                return txt, 'pdf-texte'
+            # PDF scanné → OCR page par page si moteur disponible
+            try:
+                import pytesseract
+                from pdf2image import convert_from_path
+                imgs = convert_from_path(abs_path, dpi=200)
+                for im in imgs:
+                    txt += pytesseract.image_to_string(im, lang='fra') + '\n'
+                if txt.strip():
+                    return txt, 'pdf-ocr'
+            except Exception:
+                pass
+            return '', 'pdf-vide'
+        if ext in ('.docx', '.doc'):
+            from docx import Document
+            d = Document(abs_path)
+            return '\n'.join(p.text for p in d.paragraphs), 'word'
+        if ext in ('.xlsx', '.xls', '.csv'):
+            import openpyxl
+            wb = openpyxl.load_workbook(abs_path, data_only=True)
+            out = []
+            for ws in wb.worksheets:
+                for row in ws.iter_rows(values_only=True):
+                    out.append(' '.join(str(c) for c in row if c is not None))
+            return '\n'.join(out), 'tableur'
+        if ext in ('.txt',):
+            with open(abs_path, 'r', errors='ignore') as fh:
+                return fh.read(), 'texte'
+        if ext in ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.tiff'):
+            try:
+                import pytesseract
+                from PIL import Image
+                return pytesseract.image_to_string(Image.open(abs_path), lang='fra'), 'image-ocr'
+            except Exception:
+                return '', 'ocr-indispo'
+    except Exception:
+        return '', 'erreur'
+    return '', 'non-supporte'
+
+def _fin_extract_hints(text):
+    """Détecte des montants et des dates dans le texte extrait. Retourne {montants, dates}."""
+    montants = []
+    for m in _re.findall(r'\d{1,3}(?:[ . ]\d{3})+|\d{4,}', text or ''):
+        try:
+            v = int(m.replace(' ', '').replace(' ', '').replace('.', ''))
+            if v >= 1000 and not (1990 <= v <= 2099):
+                montants.append(v)
+        except Exception:
+            pass
+    montants = sorted(set(montants), reverse=True)[:15]
+    dates = []
+    for d in _re.findall(r'\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b|\b\d{4}-\d{2}-\d{2}\b', text or ''):
+        dates.append(d)
+    for d in _re.findall(r'\b\d{1,2}\s+(?:janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre)\s+\d{4}\b', text or '', _re.IGNORECASE):
+        dates.append(d)
+    dates = list(dict.fromkeys(dates))[:15]
+    return {'montants': montants, 'dates': dates}
+
+@app.route('/financement/<int:did>/document/<int:doc_id>/analyze')
+@permission_required_any('financement', 'comptabilite', 'compta_pro', 'admin')
+def financement_doc_analyze(did, doc_id):
+    import os
+    conn = _gdb(); _ensure_fin_tables(conn)
+    r = conn.execute("SELECT * FROM fin_documents WHERE id=? AND dossier_id=?", (doc_id, did)).fetchone()
+    conn.close()
+    if not r:
+        return jsonify({'ok': False, 'error': 'Pièce introuvable'})
+    r = dict(r)
+    abs_path = _fin_doc_abspath(r.get('chemin'))
+    if not os.path.exists(abs_path):
+        return jsonify({'ok': False, 'error': 'Fichier introuvable sur le serveur'})
+    ext = os.path.splitext(r.get('nom') or r.get('chemin') or '')[1]
+    text, method = _fin_extract_text(abs_path, ext)
+    hints = _fin_extract_hints(text)
+    note = ''
+    if method == 'ocr-indispo':
+        note = "La reconnaissance d'image (OCR) n'est pas disponible sur ce serveur. Les PDF, Word et Excel textuels restent analysables."
+    elif method == 'pdf-vide':
+        note = "Ce PDF ne contient pas de texte sélectionnable (probablement scanné) et l'OCR n'a rien produit."
+    excerpt = (text or '')[:1500]
+    return jsonify({'ok': True, 'method': method, 'note': note,
+                    'excerpt': excerpt, 'montants': hints['montants'], 'dates': hints['dates'],
+                    'montants_fmt': [_visa_fmt(x) for x in hints['montants']]})
+
+# ---------- Assistant IA rédactionnel (activable) ----------
+def _fin_ai_key():
+    import os
+    k = os.environ.get('ANTHROPIC_API_KEY') or os.environ.get('FIN_AI_API_KEY')
+    if k:
+        return k.strip()
+    try:
+        conn = _gdb()
+        r = conn.execute("SELECT value FROM app_settings WHERE key='fin_ai_api_key'").fetchone()
+        conn.close()
+        if r and r[0]:
+            return str(r[0]).strip()
+    except Exception:
+        pass
+    return None
+
+def _fin_ai_model():
+    import os
+    return os.environ.get('FIN_AI_MODEL', 'claude-3-5-sonnet-20241022')
+
+def _fin_ai_call(system, user, max_tokens=1200):
+    """Appel au modèle via l'API Anthropic. Retourne le texte ou None. Défensif."""
+    key = _fin_ai_key()
+    if not key:
+        return None, 'no_key'
+    try:
+        import requests, json as _json
+        resp = requests.post('https://api.anthropic.com/v1/messages',
+            headers={'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json'},
+            data=_json.dumps({'model': _fin_ai_model(), 'max_tokens': max_tokens, 'system': system,
+                              'messages': [{'role': 'user', 'content': user}]}),
+            timeout=45)
+        if resp.status_code != 200:
+            return None, 'http_' + str(resp.status_code)
+        j = resp.json()
+        parts = j.get('content') or []
+        txt = ''.join(p.get('text', '') for p in parts if isinstance(p, dict))
+        return (txt.strip() or None), ('ok' if txt.strip() else 'empty')
+    except Exception:
+        return None, 'exception'
+
+_FIN_AI_SYSTEM = ("Tu es un rédacteur professionnel de dossiers de financement bancaire en Côte d'Ivoire (zone OHADA/SYSCOHADA). "
+    "Tu rédiges en français, dans un style sobre et professionnel. RÈGLE ABSOLUE : tu ne t'appuies QUE sur les informations chiffrées "
+    "et factuelles fournies ci-dessous. Tu n'inventes, ne modifies, n'estimes et n'extrapoles AUCUN chiffre, aucune date, aucun nom. "
+    "Si une information nécessaire est absente, tu l'indiques explicitement plutôt que de la deviner. Tu ne produis que du texte rédactionnel.")
+
+def _fin_ai_context(row, data, e):
+    """Brief factuel transmis à l'IA (chiffres déjà calculés, jamais à recalculer par l'IA)."""
+    cfg = FIN_CREDIT_TYPES.get(row.get('credit_type') or 'autre', FIN_CREDIT_TYPES['autre'])
+    L = []
+    L.append("TYPE DE FINANCEMENT : " + cfg['label'])
+    L.append("ENTREPRISE : " + (data.get('company_name') or '-') + " (" + (data.get('forme_juridique') or '-') + "), secteur : " + (data.get('secteur') or '-'))
+    L.append("DIRIGEANT : " + (data.get('dirigeant_nom') or '-') + " — " + (data.get('dirigeant_fonction') or '-'))
+    L.append("BANQUE : " + (data.get('banque_nom') or '-'))
+    L.append("MONTANT SOLLICITÉ : " + _visa_fmt(e['montant']) + " FCFA ; DURÉE : " + str(e['duree']) + " mois ; TAUX : " + (str(e['taux']) + ' %' if e['taux'] else 'non précisé') + " ; DIFFÉRÉ : " + str(e['differe']) + " mois")
+    L.append("OBJET : " + (data.get('objet') or '-'))
+    L.append("APPORT : " + _visa_fmt(e['apport']) + " FCFA ; COÛT PROJET : " + _visa_fmt(e['cout_projet']) + " FCFA ; QUOTITÉ : " + (str(round(e['quotite'],1)) + ' %' if e['quotite'] is not None else '-'))
+    if data.get('ca_n'): L.append("CA année en cours : " + _visa_fmt(e['ca_n']) + " FCFA")
+    if data.get('ca_n1'): L.append("CA N-1 : " + _visa_fmt(e['ca_n1']) + " FCFA")
+    if e['croissance'] is not None: L.append("Croissance CA : " + str(round(e['croissance'],1)) + " %")
+    if data.get('resultat_net'): L.append("Résultat net : " + _visa_fmt(e['resultat_net']) + " FCFA")
+    if e['marge'] is not None: L.append("Marge nette : " + str(round(e['marge'],1)) + " %")
+    if data.get('tresorerie'): L.append("Trésorerie : " + _visa_fmt(_visa_num(data.get('tresorerie'))) + " FCFA")
+    if data.get('total_creances'): L.append("Créances clients : " + _visa_fmt(e['creances']) + " FCFA")
+    if data.get('total_dettes'): L.append("Dettes fournisseurs : " + _visa_fmt(e['dettes']) + " FCFA")
+    if e['mens']: L.append("Mensualité estimée : " + _visa_fmt(e['mens']) + " FCFA")
+    if e['taux_effort'] is not None: L.append("Taux d'effort : " + str(round(e['taux_effort'],1)) + " %")
+    if e['dscr'] is not None: L.append("Couverture (capacité/mensualité) : " + str(round(e['dscr'],2)) + "x")
+    gars = data.get('garanties') or []
+    if gars:
+        L.append("GARANTIES : " + " ; ".join([(g.get('type','') + ' ' + ((_visa_fmt(_visa_num(g.get('valeur')))+' FCFA') if g.get('valeur') else '')).strip() for g in gars]))
+    if data.get('presentation'): L.append("CONTEXTE FOURNI PAR LE DIRIGEANT : " + data.get('presentation'))
+    return "\n".join(L)
+
+_FIN_AI_TASKS = {
+    'presentation': "À partir des informations ci-dessous, rédige 2 à 3 paragraphes de présentation de l'entreprise et du projet, destinés à la lettre adressée au directeur de la banque. Ton professionnel, convaincant mais factuel. N'invente aucun chiffre.",
+    'synthese': "Rédige une synthèse exécutive destinée au comité de crédit de la banque (10 à 15 lignes) : présentation de la demande, points forts du dossier, et appréciation de la capacité de remboursement, en te fondant uniquement sur les chiffres fournis.",
+    'coherence': "Agis comme un auditeur. À partir des informations fournies, liste de façon concise : (1) les informations manquantes importantes pour un dossier bancaire complet, (2) les éventuelles incohérences ou points d'attention dans les chiffres fournis. Ne corrige rien toi-même, ne complète aucun chiffre : signale seulement.",
+}
+
+@app.route('/financement/<int:did>/ai/<task>', methods=['POST'])
+@permission_required_any('financement', 'comptabilite', 'compta_pro', 'admin')
+def financement_ai(did, task):
+    if task not in _FIN_AI_TASKS:
+        return jsonify({'ok': False, 'error': 'Tâche inconnue'})
+    row, data = _fin_load(did)
+    if not row:
+        return jsonify({'ok': False, 'error': 'Dossier introuvable'})
+    if not _fin_ai_key():
+        return jsonify({'ok': False, 'error': "Assistant IA non configuré. Définissez la variable d'environnement ANTHROPIC_API_KEY sur Render pour l'activer. L'IA enverra alors les chiffres de ce dossier au fournisseur du modèle."})
+    e = _fin_engine(data)
+    ctx = _fin_ai_context(row, data, e)
+    txt, status = _fin_ai_call(_FIN_AI_SYSTEM, _FIN_AI_TASKS[task] + "\n\n--- INFORMATIONS DU DOSSIER ---\n" + ctx)
+    if not txt:
+        msgs = {'no_key': "IA non configurée.", 'empty': "Le modèle n'a renvoyé aucun texte.",
+                'exception': "Impossible de contacter le service d'IA."}
+        return jsonify({'ok': False, 'error': msgs.get(status, "Échec de la génération (" + str(status) + ").")})
+    return jsonify({'ok': True, 'text': txt})
+
+
+# ==================== WANNYGEST — SUIVI COMMERCIAL DES DEVIS (v238, couche sur l'existant) ====================
+# Principe : couche par-dessus les devis existants. Une seule table (devis_actions).
+# Le flux de devis actuel (statuts, conversion, stock) n'est PAS modifié.
+
+DEVIS_STATUT_META = {
+    'brouillon':     ('Brouillon', '#9e9e9e'),
+    'envoye':        ('Envoyé', '#1565c0'),
+    'en_attente':    ('En attente', '#e67e22'),
+    'en_negociation':('En négociation', '#8e44ad'),
+    'accepte':       ('Accepté', '#2e7d32'),
+    'refuse':        ('Refusé', '#c53030'),
+    'expire':        ('Expiré', '#78909c'),
+    'annule':        ('Annulé', '#607d8b'),
+}
+DEVIS_ACTION_TYPES = ['Appel téléphonique', 'Message WhatsApp', 'Email', 'Rendez-vous client',
+                      'Relance commerciale', 'Négociation', 'Réunion technique', 'Autre']
+DEVIS_REFUS_MOTIFS = ['Prix trop élevé', 'Offre concurrente retenue', 'Budget indisponible',
+                      'Projet reporté', 'Besoin annulé', 'Délai d\'exécution trop long',
+                      'Conditions commerciales non acceptées', 'Autre']
+
+def _suivi_delais():
+    """Délais de relance (jours), configurables via app_settings, défaut 3 et 7."""
+    d1, d2 = 3, 7
+    try:
+        conn = _gdb()
+        for key, var in (('devis_relance_1', 'd1'), ('devis_relance_2', 'd2')):
+            r = conn.execute("SELECT value FROM app_settings WHERE key=?", (key,)).fetchone()
+            if r and str(r[0]).strip().isdigit():
+                if var == 'd1': d1 = int(r[0])
+                else: d2 = int(r[0])
+        conn.close()
+    except Exception:
+        pass
+    return d1, d2
+
+def _ensure_devis_actions(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS devis_actions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, devis_id INTEGER, type TEXT,
+        resume TEXT, resultat TEXT, prochaine_relance TEXT,
+        created_by INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    conn.commit()
+
+def _suivi_parse_date(s):
+    if not s:
+        return None
+    s = str(s)[:10]
+    for fmt in ('%Y-%m-%d', '%d/%m/%Y'):
+        try:
+            return datetime.strptime(s, fmt).date()
+        except Exception:
+            pass
+    return None
+
+def _suivi_commercial_name(row, users_map):
+    c = (row.get('contact_commercial') or '').strip()
+    if c:
+        return c
+    return users_map.get(row.get('created_by'), '—')
+
+def _suivi_enrich(rows, actions_map, users_map):
+    d1, d2 = _suivi_delais()
+    today = datetime.now().date()
+    out = []
+    for r in rows:
+        r = dict(r)
+        st = r.get('status') or 'brouillon'
+        meta = DEVIS_STATUT_META.get(st, (st, '#607d8b'))
+        r['statut_label'] = meta[0]; r['statut_color'] = meta[1]
+        r['commercial'] = _suivi_commercial_name(r, users_map)
+        r['montant'] = _visa_num(r.get('total_ttc'))
+        a = actions_map.get(r.get('id'), {})
+        r['nb_actions'] = a.get('nb', 0)
+        r['derniere_action'] = (a.get('last') or '')[:10]
+        nr = a.get('next')
+        r['prochaine_relance'] = (nr or '')[:10]
+        # calcul « à relancer »
+        a_rel = False; raison = ''
+        exp = _suivi_parse_date(r.get('expiry_date'))
+        if exp and st not in ('accepte', 'refuse', 'annule'):
+            if exp < today:
+                a_rel = True; raison = 'Devis expiré le ' + exp.strftime('%d/%m/%Y')
+                r['statut_label'] = 'Expiré'; r['statut_color'] = DEVIS_STATUT_META['expire'][1]
+            elif (exp - today).days <= 3:
+                a_rel = True; raison = 'Validité expire le ' + exp.strftime('%d/%m/%Y')
+        if st in ('envoye', 'en_attente', 'en_negociation') and not a_rel:
+            nrd = _suivi_parse_date(nr)
+            if nrd and nrd <= today:
+                a_rel = True; raison = 'Relance planifiée le ' + nrd.strftime('%d/%m/%Y')
+            elif not nr:
+                base = _suivi_parse_date(r.get('issue_date')) or _suivi_parse_date(r.get('created_at'))
+                if base:
+                    jours = (today - base).days
+                    if jours >= d2:
+                        a_rel = True; raison = 'Sans réponse depuis ' + str(jours) + ' jours'
+                    elif jours >= d1:
+                        a_rel = True; raison = 'À relancer (' + str(jours) + ' j sans réponse)'
+        r['a_relancer'] = a_rel; r['relance_raison'] = raison
+        out.append(r)
+    return out
+
+def _suivi_load(statut='', commercial='', q=''):
+    conn = _gdb(); _ensure_devis_actions(conn)
+    rows = [dict(r) for r in conn.execute("SELECT * FROM devis ORDER BY id DESC LIMIT 3000").fetchall()]
+    users_map = {u['id']: u['full_name'] for u in conn.execute("SELECT id, full_name FROM users").fetchall()}
+    am = {}
+    for a in conn.execute("SELECT devis_id, COUNT(*) nb, MAX(created_at) last, MAX(prochaine_relance) next FROM devis_actions GROUP BY devis_id").fetchall():
+        am[a['devis_id']] = {'nb': a['nb'], 'last': a['last'], 'next': a['next']}
+    conn.close()
+    rows = _suivi_enrich(rows, am, users_map)
+    if statut:
+        rows = [r for r in rows if (r.get('status') or '') == statut]
+    if commercial:
+        rows = [r for r in rows if (r.get('commercial') or '').lower() == commercial.lower()]
+    if q:
+        ql = q.lower()
+        rows = [r for r in rows if ql in ((r.get('reference') or '') + ' ' + (r.get('client_name') or '') + ' ' + (r.get('objet') or '')).lower()]
+    return rows
+
+def _suivi_stats(rows):
+    def montant(cond):
+        return sum(r['montant'] for r in rows if cond(r))
+    cnt = lambda st: sum(1 for r in rows if (r.get('status') or '') == st)
+    nb_sortis = cnt('envoye') + cnt('en_attente') + cnt('en_negociation') + cnt('accepte') + cnt('refuse')
+    taux = (cnt('accepte') / nb_sortis * 100) if nb_sortis else 0
+    stats = {
+        'total': len(rows),
+        'brouillon': cnt('brouillon'), 'envoye': cnt('envoye'),
+        'en_attente': cnt('en_attente') + cnt('en_negociation'),
+        'accepte': cnt('accepte'), 'refuse': cnt('refuse'),
+        'montant_emis': montant(lambda r: True),
+        'montant_accepte': montant(lambda r: (r.get('status') or '') == 'accepte'),
+        'ca_potentiel': montant(lambda r: (r.get('status') or '') in ('envoye', 'en_attente', 'en_negociation')),
+        'taux_conversion': round(taux, 1),
+        'a_relancer': sum(1 for r in rows if r.get('a_relancer')),
+    }
+    # performance par commercial
+    perf = {}
+    for r in rows:
+        c = r.get('commercial') or '—'
+        p = perf.setdefault(c, {'nb': 0, 'accepte': 0, 'refuse': 0, 'montant_accepte': 0})
+        p['nb'] += 1
+        if (r.get('status') or '') == 'accepte':
+            p['accepte'] += 1; p['montant_accepte'] += r['montant']
+        elif (r.get('status') or '') == 'refuse':
+            p['refuse'] += 1
+    for c, p in perf.items():
+        base = p['accepte'] + p['refuse']
+        p['taux'] = round(p['accepte'] / base * 100, 1) if base else 0
+    perf = sorted(([c, p] for c, p in perf.items()), key=lambda x: x[1]['montant_accepte'], reverse=True)
+    return stats, perf
+
+@app.route('/suivi-commercial')
+@permission_required_any('proforma_edit', 'proforma_view', 'commercial', 'responsable_commercial', 'comptabilite', 'admin')
+def suivi_commercial():
+    statut = request.args.get('statut', '').strip()
+    commercial = request.args.get('commercial', '').strip()
+    q = request.args.get('q', '').strip()
+    vue = request.args.get('vue', '').strip()  # '' = tous, 'relancer' = à relancer
+    rows = _suivi_load(statut, commercial, q)
+    stats, perf = _suivi_stats(rows)
+    commerciaux = sorted(set(r.get('commercial') or '—' for r in rows))
+    if vue == 'relancer':
+        rows = [r for r in rows if r.get('a_relancer')]
+    return render_template('suivi_commercial.html', page='suivi_commercial', mode='dashboard',
+                           dossiers=rows[:500], stats=stats, perf=perf, statut_meta=DEVIS_STATUT_META,
+                           commerciaux=commerciaux, f_statut=statut, f_commercial=commercial, f_q=q, vue=vue,
+                           fmt=_visa_fmt)
+
+@app.route('/suivi-commercial/devis/<int:did>')
+@permission_required_any('proforma_edit', 'proforma_view', 'commercial', 'responsable_commercial', 'comptabilite', 'admin')
+def suivi_commercial_devis(did):
+    conn = _gdb(); _ensure_devis_actions(conn)
+    row = conn.execute("SELECT * FROM devis WHERE id=?", (did,)).fetchone()
+    if not row:
+        conn.close(); flash("Devis introuvable", "error"); return redirect('/suivi-commercial')
+    row = dict(row)
+    users_map = {u['id']: u['full_name'] for u in conn.execute("SELECT id, full_name FROM users").fetchall()}
+    actions = [dict(a) for a in conn.execute(
+        "SELECT a.*, u.full_name AS auteur FROM devis_actions a LEFT JOIN users u ON u.id=a.created_by "
+        "WHERE a.devis_id=? ORDER BY a.id DESC", (did,)).fetchall()]
+    conn.close()
+    st = row.get('status') or 'brouillon'
+    row['statut_label'] = DEVIS_STATUT_META.get(st, (st, '#607d8b'))[0]
+    row['statut_color'] = DEVIS_STATUT_META.get(st, (st, '#607d8b'))[1]
+    row['commercial'] = _suivi_commercial_name(row, users_map)
+    row['montant'] = _visa_num(row.get('total_ttc'))
+    return render_template('suivi_commercial.html', page='suivi_commercial', mode='detail',
+                           devis=row, actions=actions, action_types=DEVIS_ACTION_TYPES,
+                           refus_motifs=DEVIS_REFUS_MOTIFS, fmt=_visa_fmt,
+                           now=datetime.now().strftime('%Y-%m-%d'))
+
+@app.route('/suivi-commercial/devis/<int:did>/action/add', methods=['POST'])
+@permission_required_any('proforma_edit', 'commercial', 'responsable_commercial', 'comptabilite', 'admin')
+def suivi_commercial_action_add(did):
+    conn = _gdb(); _ensure_devis_actions(conn)
+    typ = (request.form.get('type', '') or 'Autre').strip()
+    resume = (request.form.get('resume', '') or '').strip()
+    resultat = (request.form.get('resultat', '') or '').strip()
+    prochaine = (request.form.get('prochaine_relance', '') or '').strip()
+    date_action = (request.form.get('date_action', '') or datetime.now().strftime('%Y-%m-%d')).strip()
+    conn.execute("INSERT INTO devis_actions (devis_id, type, resume, resultat, prochaine_relance, created_by, created_at) VALUES (?,?,?,?,?,?,?)",
+                 (did, typ, resume, resultat, prochaine, session.get('user_id'), date_action + 'T' + datetime.now().strftime('%H:%M:%S')))
+    conn.commit(); conn.close()
+    flash("Action commerciale enregistrée.", "success")
+    return redirect('/suivi-commercial/devis/' + str(did))
+
+@app.route('/suivi-commercial/action/<int:aid>/delete', methods=['POST'])
+@permission_required_any('proforma_edit', 'commercial', 'responsable_commercial', 'comptabilite', 'admin')
+def suivi_commercial_action_delete(aid):
+    conn = _gdb(); _ensure_devis_actions(conn)
+    r = conn.execute("SELECT devis_id FROM devis_actions WHERE id=?", (aid,)).fetchone()
+    did = r['devis_id'] if r else None
+    conn.execute("DELETE FROM devis_actions WHERE id=?", (aid,))
+    conn.commit(); conn.close()
+    flash("Action supprimée.", "success")
+    return redirect('/suivi-commercial/devis/' + str(did) if did else '/suivi-commercial')

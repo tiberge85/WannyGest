@@ -1,0 +1,107 @@
+{% extends "base.html" %}{% block title %}WannyGest - Suivi commercial{% endblock %}{% block content %}
+
+{% if mode == 'dashboard' %}
+<div class="page-header"><h1>📊 Suivi commercial des devis</h1>
+    <a href="/devis/new" class="btn btn-primary btn-sm">+ Nouveau devis</a>
+</div>
+<div style="font-size:12px;color:#888;margin-bottom:14px">Pilotez vos devis : relances à faire, taux de conversion et performance commerciale — sur vos devis réels.</div>
+
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px;margin-bottom:16px">
+    <div class="card"><div class="card-body" style="text-align:center">
+        <div style="font-size:22px;font-weight:800;color:#1a3a5c">{{ stats.total }}</div><div style="font-size:11px;color:#888">Devis</div></div></div>
+    <a href="/suivi-commercial?vue=relancer" class="card" style="text-decoration:none;color:inherit"><div class="card-body" style="text-align:center;{% if stats.a_relancer %}background:#fff3e0;border-radius:10px{% endif %}">
+        <div style="font-size:22px;font-weight:800;color:#e65100">{{ stats.a_relancer }}</div><div style="font-size:11px;color:#888">À relancer</div></div></a>
+    <div class="card"><div class="card-body" style="text-align:center">
+        <div style="font-size:22px;font-weight:800;color:#2e7d32">{{ stats.accepte }}</div><div style="font-size:11px;color:#888">Acceptés</div></div></div>
+    <div class="card"><div class="card-body" style="text-align:center">
+        <div style="font-size:22px;font-weight:800;color:#8e44ad">{{ stats.taux_conversion }} %</div><div style="font-size:11px;color:#888">Taux de conversion</div></div></div>
+    <div class="card"><div class="card-body" style="text-align:center">
+        <div style="font-size:16px;font-weight:800;color:#1565c0">{{ fmt(stats.ca_potentiel) }} F</div><div style="font-size:11px;color:#888">CA potentiel en cours</div></div></div>
+    <div class="card"><div class="card-body" style="text-align:center">
+        <div style="font-size:16px;font-weight:800;color:#2e7d32">{{ fmt(stats.montant_accepte) }} F</div><div style="font-size:11px;color:#888">Montant accepté</div></div></div>
+</div>
+
+{% if perf %}
+<div class="card" style="margin-bottom:16px"><div class="card-header"><h3>🏆 Performance par commercial</h3></div><div class="card-body" style="padding:0">
+<div class="table-wrap"><table>
+<thead><tr><th>Commercial</th><th style="text-align:center">Devis</th><th style="text-align:center">Acceptés</th><th style="text-align:center">Refusés</th><th style="text-align:center">Taux</th><th style="text-align:right">Montant gagné</th></tr></thead>
+<tbody>{% for c, p in perf %}<tr>
+    <td><strong>{{ c }}</strong></td><td style="text-align:center">{{ p.nb }}</td>
+    <td style="text-align:center;color:#2e7d32">{{ p.accepte }}</td><td style="text-align:center;color:#c53030">{{ p.refuse }}</td>
+    <td style="text-align:center;font-weight:700">{{ p.taux }} %</td><td style="text-align:right;font-weight:700">{{ fmt(p.montant_accepte) }} F</td>
+</tr>{% endfor %}</tbody></table></div></div></div>
+{% endif %}
+
+<form method="get" action="/suivi-commercial" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:flex-end">
+    <div><label style="font-size:11px">Recherche</label><input name="q" value="{{ f_q }}" placeholder="Réf, client, objet"></div>
+    <div><label style="font-size:11px">Statut</label><select name="statut"><option value="">Tous</option>
+        {% for k, m in statut_meta.items() %}<option value="{{ k }}" {% if f_statut == k %}selected{% endif %}>{{ m[0] }}</option>{% endfor %}</select></div>
+    <div><label style="font-size:11px">Commercial</label><select name="commercial"><option value="">Tous</option>
+        {% for c in commerciaux %}<option value="{{ c }}" {% if f_commercial == c %}selected{% endif %}>{{ c }}</option>{% endfor %}</select></div>
+    <button type="submit" class="btn btn-sm btn-primary">Filtrer</button>
+    {% if vue == 'relancer' %}<a href="/suivi-commercial" class="btn btn-sm btn-outline">Voir tous</a>
+    {% else %}<a href="/suivi-commercial?vue=relancer" class="btn btn-sm" style="background:#fff3e0;color:#e65100">⏰ À relancer ({{ stats.a_relancer }})</a>{% endif %}
+</form>
+
+<div class="card"><div class="card-body" style="padding:0">
+{% if dossiers %}
+<div class="table-wrap"><table>
+<thead><tr><th>Réf</th><th>Client</th><th>Objet</th><th>Commercial</th><th style="text-align:right">Montant TTC</th><th>Statut</th><th>Prochaine action</th><th></th></tr></thead>
+<tbody>{% for d in dossiers %}<tr {% if d.a_relancer %}style="background:#fff8f0"{% endif %}>
+    <td style="font-size:11px"><strong>{{ d.reference }}</strong><div style="color:#aaa">{{ (d.created_at or '')[:10] }}</div></td>
+    <td style="font-size:12px">{{ d.client_name or '—' }}</td>
+    <td style="font-size:12px">{{ (d.objet or '—')[:32] }}</td>
+    <td style="font-size:11px">{{ d.commercial }}</td>
+    <td style="text-align:right;font-weight:700">{{ fmt(d.montant) }} F</td>
+    <td><span style="font-size:10px;color:#fff;background:{{ d.statut_color }};border-radius:10px;padding:2px 8px;white-space:nowrap">{{ d.statut_label }}</span></td>
+    <td style="font-size:11px">{% if d.a_relancer %}<span style="color:#e65100;font-weight:600">⏰ {{ d.relance_raison }}</span>{% elif d.prochaine_relance %}📅 {{ d.prochaine_relance }}{% elif d.nb_actions %}{{ d.nb_actions }} action(s){% else %}<span style="color:#bbb">—</span>{% endif %}</td>
+    <td><a href="/suivi-commercial/devis/{{ d.id }}" class="btn btn-sm btn-outline" style="font-size:9px">Suivi →</a></td>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}<p style="text-align:center;color:#999;padding:30px">Aucun devis ne correspond.</p>{% endif %}
+</div></div>
+
+{% else %}
+{# ===================== DÉTAIL / SUIVI D'UN DEVIS ===================== #}
+<div class="page-header"><h1>Suivi — {{ devis.reference }}</h1>
+    <a href="/suivi-commercial" class="btn btn-outline btn-sm">← Retour</a>
+</div>
+<div class="card" style="margin-bottom:12px"><div class="card-body" style="display:flex;gap:20px;flex-wrap:wrap;font-size:13px">
+    <div><div style="font-size:11px;color:#888">Client</div><strong>{{ devis.client_name or '—' }}</strong></div>
+    <div><div style="font-size:11px;color:#888">Objet</div>{{ devis.objet or '—' }}</div>
+    <div><div style="font-size:11px;color:#888">Montant TTC</div><strong>{{ fmt(devis.montant) }} F</strong></div>
+    <div><div style="font-size:11px;color:#888">Commercial</div>{{ devis.commercial }}</div>
+    <div><div style="font-size:11px;color:#888">Statut</div><span style="font-size:11px;color:#fff;background:{{ devis.statut_color }};border-radius:10px;padding:2px 10px">{{ devis.statut_label }}</span></div>
+    {% if devis.expiry_date %}<div><div style="font-size:11px;color:#888">Validité</div>{{ devis.expiry_date[:10] }}</div>{% endif %}
+    <div style="margin-left:auto"><a href="/devis/preview/{{ devis.id }}" class="btn btn-sm" style="background:#e3f2fd;color:#1565c0">Ouvrir le devis</a></div>
+</div></div>
+
+<div class="card" style="margin-bottom:12px"><div class="card-header"><h3>➕ Enregistrer une action / relance</h3></div><div class="card-body">
+<form method="post" action="/suivi-commercial/devis/{{ devis.id }}/action/add">
+    <div class="form-row">
+        <div class="form-group"><label>Type d'action</label><select name="type">{% for t in action_types %}<option value="{{ t }}">{{ t }}</option>{% endfor %}</select></div>
+        <div class="form-group"><label>Date</label><input type="date" name="date_action" value="{{ now }}"></div>
+        <div class="form-group"><label>📅 Prochaine relance (optionnel)</label><input type="date" name="prochaine_relance"></div>
+    </div>
+    <div class="form-group"><label>Résumé de l'échange</label><input name="resume" placeholder="Ex : appelé le client, en attente validation budget"></div>
+    <div class="form-group"><label>Résultat</label><input name="resultat" placeholder="Ex : rappeler lundi / intéressé / sans réponse"></div>
+    <button type="submit" class="btn btn-primary btn-sm">💾 Enregistrer l'action</button>
+</form>
+</div></div>
+
+<div class="card"><div class="card-header"><h3>🕑 Historique des actions commerciales</h3></div><div class="card-body" style="padding:0">
+{% if actions %}
+<div class="table-wrap"><table>
+<thead><tr><th>Date</th><th>Type</th><th>Résumé</th><th>Résultat</th><th>Prochaine relance</th><th>Par</th><th></th></tr></thead>
+<tbody>{% for a in actions %}<tr>
+    <td style="font-size:11px">{{ (a.created_at or '')[:10] }}</td>
+    <td style="font-size:12px"><strong>{{ a.type }}</strong></td>
+    <td style="font-size:12px">{{ a.resume or '—' }}</td>
+    <td style="font-size:12px">{{ a.resultat or '—' }}</td>
+    <td style="font-size:11px">{% if a.prochaine_relance %}📅 {{ a.prochaine_relance[:10] }}{% else %}—{% endif %}</td>
+    <td style="font-size:11px">{{ a.auteur or '—' }}</td>
+    <td><form method="post" action="/suivi-commercial/action/{{ a.id }}/delete" style="display:inline" onsubmit="return confirm('Supprimer cette action ?')"><button type="submit" class="btn btn-sm" style="background:#fde8e8;color:#c53030;font-size:9px">🗑️</button></form></td>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}<p style="text-align:center;color:#999;padding:24px">Aucune action enregistrée. Ajoutez la première relance ci-dessus.</p>{% endif %}
+</div></div>
+{% endif %}
+{% endblock %}
