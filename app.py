@@ -54214,3 +54214,304 @@ def fournisseurs_doublons_fusionner_tout():
     conn.close()
     flash("Fusion automatique terminée : %d doublon(s) supprimé(s) sur %d groupe(s)." % (total, len(groupes)), "success")
     return redirect('/fournisseurs/doublons')
+
+
+# ==================== COMPTE D'EXPLOITATION PRÉVISIONNEL — FORMAT SYSCOHADA / CÔTE D'IVOIRE (v244) ====================
+# Reproduit la cascade SIG utilisée par RAMYA : CA -> charges -> Valeur ajoutée -> EBE ->
+# Résultat d'exploitation -> Résultat avant impôt -> Impôt (25%) -> Résultat net. 12 mois + total.
+
+# Postes de charges pris en compte AVANT la Valeur ajoutée (ordre du document RAMYA)
+_EXPL_CHARGES = [
+    ('achat_fournitures', 'Achat de fournitures et matériels'),
+    ('achat_carburant', 'Achat de carburant et autres énergies'),
+    ('achat_petits_materiels', 'Achat de petits matériels et outillages'),
+    ('achat_etudes', 'Achat d\'études et prestations de services'),
+    ('loyer', 'Loyer'),
+    ('eau', 'Eau'),
+    ('electricite', 'Électricité'),
+    ('entretien', 'Entretien et réparations'),
+    ('location_materiels', 'Location de divers matériels'),
+    ('transport', 'Transport et déplacements'),
+    ('telecom', 'Téléphone, internet et télécommunications'),
+    ('assurances', 'Assurances'),
+    ('honoraires', 'Honoraires'),
+    ('autres_charges', 'Autres charges'),
+    ('impots_taxes', 'Impôts et taxes diverses'),
+    ('charges_sociales', 'Charges sociales'),
+]
+# Postes saisis après la Valeur ajoutée
+_EXPL_APRES = [
+    ('frais_personnel', 'Frais de personnel (main d\'œuvre)'),
+    ('dotation_amortissements', 'Dotation aux amortissements'),
+    ('frais_financiers', 'Frais financiers'),
+]
+# Toutes les lignes saisissables (CA + charges + après)
+_EXPL_INPUT_KEYS = ['ca'] + [k for k, _ in _EXPL_CHARGES] + [k for k, _ in _EXPL_APRES]
+
+def _ensure_expl_table(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS expl_previsionnel (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, reference TEXT, titre TEXT, annee TEXT,
+        taux_impot REAL DEFAULT 25, data_json TEXT, total_ca REAL DEFAULT 0, total_rn REAL DEFAULT 0,
+        created_by INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT)""")
+    conn.commit()
+
+def _expl_num(v):
+    try:
+        return float(str(v).replace(' ', '').replace(' ', '').replace(',', '.') or 0)
+    except Exception:
+        return 0.0
+
+def _expl_arr(data, key):
+    """Retourne 12 valeurs mensuelles pour une rubrique."""
+    v = data.get(key) or []
+    out = [_expl_num(x) for x in v][:12]
+    return out + [0.0] * (12 - len(out))
+
+def _expl_compute(data, taux=25.0):
+    """Calcule toute la cascade. Retourne un dict de lignes {key: {vals:[12], total}} + l'ordre d'affichage."""
+    ca = _expl_arr(data, 'ca')
+    charges = {k: _expl_arr(data, k) for k, _ in _EXPL_CHARGES}
+    charges_sum = [sum(charges[k][i] for k, _ in _EXPL_CHARGES) for i in range(12)]
+    va = [ca[i] - charges_sum[i] for i in range(12)]
+    fp = _expl_arr(data, 'frais_personnel')
+    ebe = [va[i] - fp[i] for i in range(12)]
+    dot = _expl_arr(data, 'dotation_amortissements')
+    re = [ebe[i] - dot[i] for i in range(12)]
+    ff = _expl_arr(data, 'frais_financiers')
+    rai = [re[i] - ff[i] for i in range(12)]
+    impot = [round(rai[i] * taux / 100.0) for i in range(12)]
+    rn = [rai[i] - impot[i] for i in range(12)]
+    def line(vals):
+        return {'vals': vals, 'total': sum(vals)}
+    rows = {'ca': line(ca), 'va': line(va), 'ebe': line(ebe), 'resultat_exploitation': line(re),
+            'resultat_avant_impot': line(rai), 'impot': line(impot), 'resultat_net': line(rn),
+            'frais_personnel': line(fp), 'dotation_amortissements': line(dot), 'frais_financiers': line(ff)}
+    for k, _ in _EXPL_CHARGES:
+        rows[k] = line(charges[k])
+    return rows
+
+def _expl_display_rows(rows):
+    """Liste ordonnée (label, key, vals[12], total, style) pour l'affichage / PDF."""
+    out = []
+    out.append(('Chiffre d\'affaires (recettes)', 'ca', rows['ca'], 'ca'))
+    for k, lab in _EXPL_CHARGES:
+        out.append((lab, k, rows[k], 'charge'))
+    out.append(('VALEUR AJOUTÉE', 'va', rows['va'], 'sig'))
+    out.append(('Frais de personnel (main d\'œuvre)', 'frais_personnel', rows['frais_personnel'], 'charge'))
+    out.append(('EXCÉDENT BRUT D\'EXPLOITATION', 'ebe', rows['ebe'], 'sig'))
+    out.append(('Dotation aux amortissements', 'dotation_amortissements', rows['dotation_amortissements'], 'charge'))
+    out.append(('RÉSULTAT D\'EXPLOITATION', 'resultat_exploitation', rows['resultat_exploitation'], 'sig'))
+    out.append(('Frais financiers', 'frais_financiers', rows['frais_financiers'], 'charge'))
+    out.append(('RÉSULTAT AVANT IMPÔT', 'resultat_avant_impot', rows['resultat_avant_impot'], 'sig'))
+    out.append(('Impôt sur le résultat', 'impot', rows['impot'], 'charge'))
+    out.append(('RÉSULTAT NET', 'resultat_net', rows['resultat_net'], 'net'))
+    return out
+
+def _expl_collect():
+    """Lit les 12 valeurs de chaque rubrique saisissable depuis le formulaire (m_<key>_<mois>)."""
+    data = {}
+    for key in _EXPL_INPUT_KEYS:
+        data[key] = [_expl_num(request.form.get('m_%s_%d' % (key, i), 0)) for i in range(1, 13)]
+    return data
+
+def _expl_load(did):
+    conn = _gdb(); _ensure_expl_table(conn)
+    row = conn.execute("SELECT * FROM expl_previsionnel WHERE id=?", (did,)).fetchone()
+    conn.close()
+    if not row:
+        return None, None, 25.0
+    row = dict(row)
+    try:
+        data = json.loads(row.get('data_json') or '{}')
+    except Exception:
+        data = {}
+    return row, data, float(row.get('taux_impot') or 25)
+
+@app.route('/comptabilite/exploitation')
+@permission_required_any('comptabilite', 'compta_pro', 'financement', 'admin')
+def exploitation_list():
+    conn = _gdb(); _ensure_expl_table(conn)
+    rows = [dict(r) for r in conn.execute(
+        "SELECT e.*, u.full_name AS auteur FROM expl_previsionnel e LEFT JOIN users u ON u.id=e.created_by ORDER BY e.id DESC").fetchall()]
+    conn.close()
+    return render_template('exploitation.html', page='exploitation', mode='list', dossiers=rows, fmt=_visa_fmt)
+
+@app.route('/comptabilite/exploitation/new')
+@permission_required_any('comptabilite', 'compta_pro', 'financement', 'admin')
+def exploitation_new():
+    data = {k: [0]*12 for k in _EXPL_INPUT_KEYS}
+    rows = _expl_compute(data, 25.0)
+    return render_template('exploitation.html', page='exploitation', mode='form', dossier=None,
+                           data=data, taux=25.0, charges=_EXPL_CHARGES, apres=_EXPL_APRES,
+                           display=_expl_display_rows(rows), input_keys=_EXPL_INPUT_KEYS, fmt=_visa_fmt,
+                           annee=str(datetime.now().year + 1))
+
+@app.route('/comptabilite/exploitation/<int:did>')
+@permission_required_any('comptabilite', 'compta_pro', 'financement', 'admin')
+def exploitation_view(did):
+    row, data, taux = _expl_load(did)
+    if not row:
+        flash("Compte d'exploitation introuvable", "error"); return redirect('/comptabilite/exploitation')
+    rows = _expl_compute(data, taux)
+    return render_template('exploitation.html', page='exploitation', mode='form', dossier=row,
+                           data=data, taux=taux, charges=_EXPL_CHARGES, apres=_EXPL_APRES,
+                           display=_expl_display_rows(rows), input_keys=_EXPL_INPUT_KEYS, fmt=_visa_fmt,
+                           annee=row.get('annee') or str(datetime.now().year))
+
+@app.route('/comptabilite/exploitation/save', methods=['POST'])
+@app.route('/comptabilite/exploitation/<int:did>/save', methods=['POST'])
+@permission_required_any('comptabilite', 'compta_pro', 'financement', 'admin')
+def exploitation_save(did=None):
+    data = _expl_collect()
+    taux = _expl_num(request.form.get('taux_impot', 25)) or 25
+    titre = (request.form.get('titre', '') or '').strip()
+    annee = (request.form.get('annee', '') or str(datetime.now().year)).strip()
+    rows = _expl_compute(data, taux)
+    total_ca = rows['ca']['total']; total_rn = rows['resultat_net']['total']
+    payload = json.dumps(data, ensure_ascii=False)
+    now = datetime.now().isoformat()
+    conn = _gdb(); _ensure_expl_table(conn)
+    if did:
+        conn.execute("UPDATE expl_previsionnel SET titre=?, annee=?, taux_impot=?, data_json=?, total_ca=?, total_rn=?, updated_at=? WHERE id=?",
+                     (titre, annee, taux, payload, total_ca, total_rn, now, did))
+        conn.commit(); conn.close()
+        flash("Compte d'exploitation mis à jour", "success")
+        return redirect('/comptabilite/exploitation/' + str(did))
+    ref = 'EXPL-' + annee + '-' + datetime.now().strftime('%m%d%H%M')
+    cur = conn.execute("INSERT INTO expl_previsionnel (reference, titre, annee, taux_impot, data_json, total_ca, total_rn, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                       (ref, titre, annee, taux, payload, total_ca, total_rn, session.get('user_id'), now))
+    nid = cur.lastrowid; conn.commit(); conn.close()
+    flash("Compte d'exploitation prévisionnel " + ref + " créé", "success")
+    return redirect('/comptabilite/exploitation/' + str(nid))
+
+@app.route('/comptabilite/exploitation/<int:did>/delete', methods=['POST'])
+@permission_required_any('comptabilite', 'compta_pro', 'financement', 'admin')
+def exploitation_delete(did):
+    conn = _gdb(); _ensure_expl_table(conn)
+    conn.execute("DELETE FROM expl_previsionnel WHERE id=?", (did,))
+    conn.commit(); conn.close()
+    flash("Compte d'exploitation supprimé", "success")
+    return redirect('/comptabilite/exploitation')
+
+@app.route('/comptabilite/exploitation/<int:did>/pdf')
+@permission_required_any('comptabilite', 'compta_pro', 'financement', 'admin')
+def exploitation_pdf(did):
+    row, data, taux = _expl_load(did)
+    if not row:
+        flash("Introuvable", "error"); return redirect('/comptabilite/exploitation')
+    rows = _expl_compute(data, taux); disp = _expl_display_rows(rows)
+    p = get_doc_params()
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    import io as _io
+    NAVY = colors.HexColor('#1a3a5c'); BLUE = colors.HexColor('#21466e')
+    out = _io.BytesIO()
+    doc = SimpleDocTemplate(out, pagesize=landscape(A4), leftMargin=8*mm, rightMargin=8*mm, topMargin=10*mm, bottomMargin=8*mm)
+    ss = getSampleStyleSheet()
+    tt = ParagraphStyle('t', parent=ss['Title'], fontSize=12, textColor=NAVY, alignment=1, spaceAfter=2)
+    sm = ParagraphStyle('sm', parent=ss['Normal'], fontSize=7, textColor=colors.HexColor('#666'), alignment=1)
+    cell = ParagraphStyle('c', parent=ss['Normal'], fontSize=6.5, leading=8)
+    story = []
+    story.append(Paragraph(p.get('company_name', 'RAMYA TECHNOLOGIE & INNOVATION'), ParagraphStyle('co', parent=sm, fontSize=10, textColor=colors.HexColor('#1A7A6D'), fontName='Helvetica-Bold')))
+    story.append(Paragraph("COMPTE D'EXPLOITATION PRÉVISIONNEL " + (row.get('annee') or ''), tt))
+    if row.get('titre'):
+        story.append(Paragraph(row.get('titre'), sm))
+    story.append(Spacer(1, 4))
+    header = ['RUBRIQUE'] + ['Mois %d' % i for i in range(1, 13)] + ['TOTAL']
+    tdata = [[Paragraph('<b>' + h + '</b>', cell) for h in header]]
+    styl = [('GRID', (0,0), (-1,-1), 0.3, colors.HexColor('#cfd8dc')),
+            ('BACKGROUND', (0,0), (-1,0), NAVY), ('TEXTCOLOR', (0,0), (-1,0), colors.white),
+            ('FONTSIZE', (0,0), (-1,-1), 6.5), ('ALIGN', (1,0), (-1,-1), 'RIGHT'),
+            ('VALIGN', (0,0), (-1,-1), 'MIDDLE'), ('TOPPADDING', (0,0), (-1,-1), 1.5), ('BOTTOMPADDING', (0,0), (-1,-1), 1.5)]
+    r = 1
+    for lab, key, line, kind in disp:
+        row_cells = [Paragraph(('<b>' + lab + '</b>') if kind in ('sig', 'net', 'ca') else lab, cell)]
+        for v in line['vals']:
+            row_cells.append(Paragraph(_visa_fmt(v) if v else '', cell))
+        row_cells.append(Paragraph('<b>' + _visa_fmt(line['total']) + '</b>', cell))
+        tdata.append(row_cells)
+        if kind == 'sig':
+            styl.append(('BACKGROUND', (0, r), (-1, r), BLUE)); styl.append(('TEXTCOLOR', (0, r), (-1, r), colors.white))
+        elif kind == 'net':
+            styl.append(('BACKGROUND', (0, r), (-1, r), colors.HexColor('#1A7A6D'))); styl.append(('TEXTCOLOR', (0, r), (-1, r), colors.white))
+        elif kind == 'ca':
+            styl.append(('BACKGROUND', (0, r), (-1, r), colors.HexColor('#eaf1f8')))
+        r += 1
+    colw = [52*mm] + [16.5*mm]*12 + [20*mm]
+    t = Table(tdata, colWidths=colw, repeatRows=1)
+    t.setStyle(TableStyle(styl))
+    story.append(t)
+    story.append(Spacer(1, 5))
+    story.append(Paragraph("Impôt sur le résultat appliqué : %s %% · Document généré par WannyGest" % (str(taux).rstrip('0').rstrip('.')), sm))
+    doc.build(story); out.seek(0)
+    return send_file(out, as_attachment=True, download_name="Compte_Exploitation_%s.pdf" % (row.get('reference', '')), mimetype='application/pdf')
+
+@app.route('/comptabilite/exploitation/<int:did>/xlsx')
+@permission_required_any('comptabilite', 'compta_pro', 'financement', 'admin')
+def exploitation_xlsx(did):
+    row, data, taux = _expl_load(did)
+    if not row:
+        flash("Introuvable", "error"); return redirect('/comptabilite/exploitation')
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter
+    import io as _io
+    wb = openpyxl.Workbook(); ws = wb.active; ws.title = 'Exploitation prévisionnel'
+    NAVY = PatternFill('solid', fgColor='1A3A5C'); BLUE = PatternFill('solid', fgColor='21466E')
+    GREEN = PatternFill('solid', fgColor='1A7A6D'); LGT = PatternFill('solid', fgColor='EAF1F8')
+    white = Font(color='FFFFFF', bold=True); bold = Font(bold=True)
+    thin = Side(style='thin', color='CFD8DC'); border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    money = '# ##0'
+    ws['A1'] = get_doc_params().get('company_name', 'RAMYA TECHNOLOGIE & INNOVATION'); ws['A1'].font = Font(bold=True, size=12, color='1A7A6D')
+    ws['A2'] = "COMPTE D'EXPLOITATION PRÉVISIONNEL " + (row.get('annee') or ''); ws['A2'].font = Font(bold=True, color='1A3A5C')
+    hr = 4
+    headers = ['RUBRIQUE'] + ['Mois %d' % i for i in range(1, 13)] + ['TOTAL']
+    for c, h in enumerate(headers, 1):
+        cc = ws.cell(hr, c, h); cc.fill = NAVY; cc.font = white; cc.border = border; cc.alignment = Alignment(horizontal='center')
+    # Lignes de saisie -> valeurs ; lignes SIG -> formules Excel vivantes
+    rmap = {}  # key -> excel row
+    rr = hr + 1
+    order = _expl_display_rows(_expl_compute(data, taux))
+    for lab, key, line, kind in order:
+        ws.cell(rr, 1, lab); rmap[key] = rr
+        if kind in ('sig', 'net'):
+            ws.cell(rr, 1).font = white
+        for ci in range(2, 14):
+            if kind == 'ca' or (kind == 'charge'):
+                ws.cell(rr, ci, round(line['vals'][ci - 2])).number_format = money
+            # SIG lines filled by formule ci-dessous
+        rr += 1
+    # Formules des soldes (référencent les lignes de saisie)
+    charge_rows = [rmap[k] for k, _ in _EXPL_CHARGES]
+    for ci in range(2, 14):
+        col = get_column_letter(ci)
+        chg = '+'.join('%s%d' % (col, cr) for cr in charge_rows)
+        ws.cell(rmap['va'], ci, '=%s%d-(%s)' % (col, rmap['ca'], chg)).number_format = money
+        ws.cell(rmap['ebe'], ci, '=%s%d-%s%d' % (col, rmap['va'], col, rmap['frais_personnel'])).number_format = money
+        ws.cell(rmap['resultat_exploitation'], ci, '=%s%d-%s%d' % (col, rmap['ebe'], col, rmap['dotation_amortissements'])).number_format = money
+        ws.cell(rmap['resultat_avant_impot'], ci, '=%s%d-%s%d' % (col, rmap['resultat_exploitation'], col, rmap['frais_financiers'])).number_format = money
+        ws.cell(rmap['impot'], ci, '=ROUND(%s%d*%s/100,0)' % (col, rmap['resultat_avant_impot'], taux)).number_format = money
+        ws.cell(rmap['resultat_net'], ci, '=%s%d-%s%d' % (col, rmap['resultat_avant_impot'], col, rmap['impot'])).number_format = money
+    # Colonne TOTAL (somme Mois1..12) pour toutes les lignes
+    for key, erow in rmap.items():
+        ws.cell(erow, 14, '=SUM(B%d:M%d)' % (erow, erow)).number_format = money
+        ws.cell(erow, 14).font = bold
+    # mise en forme couleurs lignes SIG/net
+    for lab, key, line, kind in order:
+        er = rmap[key]
+        fill = BLUE if kind == 'sig' else (GREEN if kind == 'net' else (LGT if kind == 'ca' else None))
+        for ci in range(1, 15):
+            cell = ws.cell(er, ci); cell.border = border
+            if fill:
+                cell.fill = fill
+                if kind in ('sig', 'net'):
+                    cell.font = Font(color='FFFFFF', bold=True)
+    ws.column_dimensions['A'].width = 34
+    for ci in range(2, 15):
+        ws.column_dimensions[get_column_letter(ci)].width = 12
+    out = _io.BytesIO(); wb.save(out); out.seek(0)
+    return send_file(out, as_attachment=True, download_name="Compte_Exploitation_%s.xlsx" % (row.get('reference', '')),
+                     mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
