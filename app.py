@@ -10376,6 +10376,10 @@ def fichiers_email(job_id):
 @permission_required('comptabilite')
 def comptabilite_page():
     tab = request.args.get('tab', 'a_envoyer')
+    try:
+        _ipc = _gdb(); _ensure_invoice_partial(_ipc); _ipc.close()
+    except Exception:
+        pass
     inv_stats = get_invoice_stats()
     invoices = get_invoices_by_status(tab) if tab != 'all' else get_all_invoices()
     
@@ -10461,9 +10465,12 @@ def comptabilite_page():
     _unified = []
     for inv in invoices:
         _d = (inv.get('created_at') or '')
+        _amt = inv.get('amount') or 0
+        _paye = inv.get('montant_paye') or 0
         _unified.append({'kind': 'invoice', 'id': inv.get('id'), 'date': _d[:10], 'ym': _d[:7],
                          'client_name': inv.get('client_name') or '-', 'reference': inv.get('reference') or '-',
-                         'amount': inv.get('amount') or 0, 'status': inv.get('status') or ''})
+                         'amount': _amt, 'status': inv.get('status') or '',
+                         'montant_paye': _paye, 'solde': max(0, (_amt or 0) - (_paye or 0))})
     if tab == 'all':
         try:
             _cf = _gdb()
@@ -10689,45 +10696,83 @@ def comptabilite_status(inv_id, status):
     return redirect(url_for('comptabilite_page'))
 
 
+def _ensure_invoice_partial(conn):
+    """v243 : colonne montant_paye pour le suivi des paiements partiels de factures."""
+    try:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(invoices)").fetchall()]
+        if 'montant_paye' not in cols:
+            conn.execute("ALTER TABLE invoices ADD COLUMN montant_paye REAL DEFAULT 0")
+            conn.commit()
+    except Exception:
+        pass
+
 @app.route('/comptabilite/facture/<int:fid>/encaisser', methods=['POST'])
 @permission_required('comptabilite')
 def comptabilite_facture_encaisser(fid):
-    """v162 : marque la facture payée ET crédite la caisse choisie (opération + journal)."""
+    """v162 : crédite la caisse choisie. v243 : gère les PAIEMENTS PARTIELS (montant saisi,
+    suivi du montant payé cumulé et du solde, statut « partiel » tant que la facture n'est pas soldée)."""
     caisse_id_str = (request.form.get('caisse_id', '') or '').strip()
     if not caisse_id_str.isdigit():
         flash("⚠️ Choisissez la caisse à créditer pour encaisser la facture.", "error")
         return redirect('/comptabilite?tab=all')
     caisse_id = int(caisse_id_str)
-    conn = _gdb()
+    conn = _gdb(); _ensure_invoice_partial(conn)
     inv = conn.execute("SELECT * FROM invoices WHERE id=?", (fid,)).fetchone()
     if not inv:
         conn.close(); flash("Facture introuvable", "error"); return redirect('/comptabilite?tab=all')
     inv = dict(inv)
-    amount = inv.get('amount') or inv.get('total_ttc') or 0
+    total = float(inv.get('amount') or inv.get('total_ttc') or 0)
+    deja = float(inv.get('montant_paye') or 0)
+    solde = max(0.0, total - deja)
+    if solde <= 0:
+        conn.close(); flash("Cette facture est déjà soldée.", "info"); return redirect('/comptabilite?tab=all')
+    # Montant saisi (paiement partiel) — défaut = solde restant ; jamais plus que le solde
+    _mstr = (request.form.get('montant', '') or '').strip().replace(' ', '').replace(',', '.')
+    try:
+        montant = float(_mstr) if _mstr else solde
+    except Exception:
+        montant = solde
+    if montant <= 0:
+        conn.close(); flash("⚠️ Montant d'encaissement invalide.", "error"); return redirect('/comptabilite?tab=all')
+    if montant > solde:
+        montant = solde
     ref = inv.get('reference') or f"FAC{fid}"
     caisse = conn.execute("SELECT name FROM caisses WHERE id=?", (caisse_id,)).fetchone()
     caisse_name = caisse['name'] if caisse else f"#{caisse_id}"
-    # 1. Crédit de la caisse (opération d'entrée)
+    new_paye = deja + montant
+    is_full = new_paye >= total - 0.5
+    partiel_txt = '' if is_full else ' (paiement partiel)'
+    reste = max(0.0, total - new_paye)
+    # 1. Crédit de la caisse du MONTANT ENCAISSÉ (pas forcément le total)
     try:
+        _desc = f"Encaissement facture {ref}{partiel_txt} — {inv.get('client_name','')}"
+        if not is_full:
+            _desc += f" · reste {reste:,.0f} XOF".replace(',', ' ')
         conn.execute("""INSERT INTO caisse_operations
             (caisse_id, type, amount, description, reference, created_by, created_at)
             VALUES (?,'entree',?,?,?,?,datetime('now'))""",
-            (caisse_id, amount, f"Encaissement facture {ref} — {inv.get('client_name','')}",
-             f"PAY-{ref}", session['user_id']))
+            (caisse_id, montant, _desc, f"PAY-{ref}", session['user_id']))
         try:
             _sync_caisse_op_to_journal(conn, 'entree', datetime.now().strftime('%Y-%m-%d'),
-                amount, f"Encaissement facture {ref} ({inv.get('client_name','')})",
+                montant, f"Encaissement facture {ref}{partiel_txt} ({inv.get('client_name','')})",
                 f"PAY-{ref}", session['user_id'], caisse_id=caisse_id)
         except Exception as _e: print(f"[v162-encaisser] journal err : {_e}", flush=True)
     except Exception as _e:
         conn.close(); flash(f"Erreur crédit caisse : {_e}", "error"); return redirect('/comptabilite?tab=all')
+    # 2. Mise à jour du montant payé + statut (payee si soldée, sinon partiel)
+    new_status = 'payee' if is_full else 'partiel'
+    now_iso = datetime.now().isoformat()
+    conn.execute("UPDATE invoices SET montant_paye=?, status=?, paid_at=? WHERE id=?",
+                 (new_paye, new_status, (now_iso if is_full else inv.get('paid_at')), fid))
     conn.commit(); conn.close()
-    # 2. Statut payée
-    update_invoice_status(fid, 'payee', session.get('user_id'))
     user = get_user_by_id(session['user_id'])
     log_activity(session['user_id'], user['full_name'] if user else '?', 'Facture',
-        f"Facture {ref} encaissée → {caisse_name} ({amount:,.0f} XOF)", request.remote_addr)
-    flash(f"✅ Facture {ref} payée — {caisse_name} créditée de {amount:,.0f} XOF", "success")
+        f"Facture {ref}{partiel_txt} : +{montant:,.0f} XOF → {caisse_name}" + ("" if is_full else f" (reste {reste:,.0f})"),
+        request.remote_addr)
+    if is_full:
+        flash(f"✅ Facture {ref} soldée — {caisse_name} créditée de {montant:,.0f} XOF".replace(',', ' '), "success")
+    else:
+        flash(f"💰 Paiement partiel enregistré sur {ref} : {montant:,.0f} XOF encaissés, reste {reste:,.0f} XOF à payer.".replace(',', ' '), "success")
     return redirect('/comptabilite?tab=all')
 
 
@@ -54051,3 +54096,121 @@ def suivi_commercial_rapport(fmt):
 
     doc.build(st); out.seek(0)
     return send_file(out, as_attachment=True, download_name='Rapport_commercial_' + datetime.now().strftime('%Y%m%d') + '.pdf', mimetype='application/pdf')
+
+
+# ==================== FOURNISSEURS — DÉTECTION & FUSION DES DOUBLONS (v240) ====================
+
+def _fourn_norm(nom):
+    import re as _re
+    s = (nom or '').strip().lower()
+    s = _re.sub(r'\s+', ' ', s)
+    return s
+
+def _fourn_groupes_doublons(conn):
+    """Retourne les groupes de fournisseurs partageant le même nom normalisé (>1 fiche)."""
+    rows = [dict(r) for r in conn.execute("SELECT * FROM suppliers ORDER BY id").fetchall()]
+    # nb achats + total par fournisseur
+    ach = {}
+    try:
+        for a in conn.execute("SELECT supplier_id, COUNT(*) nb, SUM(COALESCE(montant_total,0)) tot FROM supplier_purchases GROUP BY supplier_id").fetchall():
+            ach[a['supplier_id']] = {'nb': a['nb'] or 0, 'tot': a['tot'] or 0}
+    except Exception:
+        pass
+    groupes = {}
+    for s in rows:
+        cle = _fourn_norm(s.get('nom'))
+        if not cle:
+            continue
+        s['nb_achats'] = ach.get(s['id'], {}).get('nb', 0)
+        s['total'] = ach.get(s['id'], {}).get('tot', 0)
+        groupes.setdefault(cle, []).append(s)
+    out = []
+    for cle, items in groupes.items():
+        if len(items) > 1:
+            items.sort(key=lambda x: (x['nb_achats'], x['total']), reverse=True)
+            out.append({'cle': cle, 'nom': items[0].get('nom'), 'items': items})
+    out.sort(key=lambda g: len(g['items']), reverse=True)
+    return out
+
+def _fourn_fusionner(conn, keep_id, remove_ids, user):
+    """Rattache les achats des doublons au fournisseur conservé, archive un snapshot, supprime les doublons."""
+    import json as _json
+    remove_ids = [int(x) for x in remove_ids if int(x) != int(keep_id)]
+    if not remove_ids:
+        return 0
+    for rid in remove_ids:
+        try:
+            sup = conn.execute("SELECT * FROM suppliers WHERE id=?", (rid,)).fetchone()
+            if not sup:
+                continue
+            sup = dict(sup)
+            try:
+                sup['_linked_purchases'] = [dict(r) for r in conn.execute("SELECT * FROM supplier_purchases WHERE supplier_id=?", (rid,)).fetchall()]
+            except Exception:
+                sup['_linked_purchases'] = []
+            try:
+                conn.execute("""INSERT INTO trash_snapshots (entity_type, entity_id, entity_name, snapshot_json, deleted_by, deleted_by_name, deleted_at)
+                    VALUES ('fournisseur_doublon', ?, ?, ?, ?, ?, datetime('now'))""",
+                    (rid, sup.get('nom'), _json.dumps(sup, default=str), session.get('user_id'),
+                     (user or {}).get('full_name', '')))
+            except Exception:
+                pass
+            # rattacher les achats au fournisseur conservé
+            try:
+                conn.execute("UPDATE supplier_purchases SET supplier_id=? WHERE supplier_id=?", (keep_id, rid))
+            except Exception:
+                pass
+            # autres tables éventuelles référençant le fournisseur
+            for tbl in ('supplier_contracts', 'prestataire_factures'):
+                try:
+                    cols = [c[1] for c in conn.execute("PRAGMA table_info(%s)" % tbl).fetchall()]
+                    if 'supplier_id' in cols:
+                        conn.execute("UPDATE %s SET supplier_id=? WHERE supplier_id=?" % tbl, (keep_id, rid))
+                except Exception:
+                    pass
+            conn.execute("DELETE FROM suppliers WHERE id=?", (rid,))
+        except Exception:
+            try: conn.rollback()
+            except Exception: pass
+            continue
+    conn.commit()
+    return len(remove_ids)
+
+@app.route('/fournisseurs/doublons')
+@permission_required('admin')
+def fournisseurs_doublons():
+    conn = _gdb()
+    groupes = _fourn_groupes_doublons(conn)
+    conn.close()
+    return render_template('fournisseurs_doublons.html', page='fournisseurs_list', groupes=groupes)
+
+@app.route('/fournisseurs/doublons/fusionner', methods=['POST'])
+@permission_required('admin')
+def fournisseurs_doublons_fusionner():
+    keep = request.form.get('keep', '').strip()
+    cle = request.form.get('cle', '').strip()
+    if not keep:
+        flash("Sélectionnez la fiche à conserver.", "error"); return redirect('/fournisseurs/doublons')
+    user = get_user_by_id(session['user_id']) if session.get('user_id') else None
+    conn = _gdb()
+    # recomposer le groupe côté serveur (sécurité) à partir de la clé
+    ids = [r['id'] for r in conn.execute("SELECT id, nom FROM suppliers").fetchall() if _fourn_norm(r['nom']) == cle]
+    n = _fourn_fusionner(conn, int(keep), ids, user)
+    conn.close()
+    flash("Fusion effectuée : %d doublon(s) rattaché(s) et supprimé(s)." % n if n else "Aucun doublon à fusionner.", "success")
+    return redirect('/fournisseurs/doublons')
+
+@app.route('/fournisseurs/doublons/fusionner-tout', methods=['POST'])
+@permission_required('admin')
+def fournisseurs_doublons_fusionner_tout():
+    user = get_user_by_id(session['user_id']) if session.get('user_id') else None
+    conn = _gdb()
+    groupes = _fourn_groupes_doublons(conn)
+    total = 0
+    for g in groupes:
+        keep = g['items'][0]['id']  # celui avec le plus d'achats
+        ids = [s['id'] for s in g['items']]
+        total += _fourn_fusionner(conn, keep, ids, user)
+    conn.close()
+    flash("Fusion automatique terminée : %d doublon(s) supprimé(s) sur %d groupe(s)." % (total, len(groupes)), "success")
+    return redirect('/fournisseurs/doublons')

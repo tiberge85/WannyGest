@@ -112,6 +112,7 @@ new Chart(document.getElementById('expenseChart'),{type:'doughnut',data:{
                     {% elif it.status in ('envoyee',) %}<span class="badge-status" style="background:#e3f2fd;color:#1A7A6D">📧 Envoyée</span>
                     {% elif it.status in ('en_attente_paiement',) %}<span class="badge-status pending">⏳ Attente paiement</span>
                     {% elif it.status in ('payee','paye') %}<span class="badge-status sent">✅ Payée</span>
+                    {% elif it.status == 'partiel' %}<span class="badge-status" style="background:#fff3e0;color:#e65100">💰 Partiel{% if it.solde %} · reste {{ '{:,.0f}'.format(it.solde).replace(',', ' ') }} F{% endif %}</span>
                     {% elif it.status == 'facture_editee' %}<span class="badge-status" style="background:#d4edda;color:#155724">🧾 Éditée</span>
                     {% elif it.status == 'en_recouvrement' %}<span class="badge-status" style="background:#cce5ff;color:#004085">📤 En recouvrement</span>
                     {% elif it.status == 'caisse_choisie' %}<span class="badge-status" style="background:#d6f5d6;color:#0d4a18">💵 Encaissement</span>
@@ -124,14 +125,16 @@ new Chart(document.getElementById('expenseChart'),{type:'doughnut',data:{
                     {% if can_edit('comptabilite') %}<a href="/comptabilite/facture/edit/{{ it.id }}" class="btn btn-outline btn-sm" title="Modifier">✏️</a>{% endif %}
                     {% if it.status == 'a_envoyer' %}<a href="/comptabilite/status/{{ it.id }}/envoyee" class="btn btn-primary btn-sm">📧 Envoyée</a>{% endif %}
                     {% if it.status == 'envoyee' %}<a href="/comptabilite/status/{{ it.id }}/en_attente_paiement" class="btn btn-sm" style="background:#f57f17;color:#fff">⏳ Attente</a>{% endif %}
-                    {% if it.status in ('a_envoyer','envoyee','en_attente_paiement') %}
-                    <form method="post" action="/comptabilite/facture/{{ it.id }}/encaisser" style="display:inline-flex;gap:3px;align-items:center" onsubmit="return confirm('Marquer la facture payée et créditer la caisse sélectionnée ?');">
+                    {% if it.status in ('a_envoyer','envoyee','en_attente_paiement','partiel') %}
+                    <form method="post" action="/comptabilite/facture/{{ it.id }}/encaisser" style="display:inline-flex;gap:3px;align-items:center;flex-wrap:wrap" onsubmit="return confirm('Enregistrer cet encaissement et créditer la caisse sélectionnée ?');">
+                        <input type="number" name="montant" step="1" min="1" value="{{ (it.solde if it.status == 'partiel' else it.amount)|int }}" title="Montant encaissé (modifiable pour un paiement partiel)" style="width:92px;padding:4px 6px;border:1.5px solid #e65100;border-radius:4px;font-size:11px" placeholder="Montant">
                         <select name="caisse_id" required title="Caisse à créditer" style="padding:4px 6px;border:1.5px solid #2e7d32;border-radius:4px;font-size:11px">
                             <option value="">💵 Caisse…</option>
                             {% for c in caisses %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
                         </select>
-                        <button type="submit" class="btn btn-sm" style="background:#2e7d32;color:#fff" title="Encaisser : marque payée + crédite la caisse">✅ Payée</button>
+                        <button type="submit" class="btn btn-sm" style="background:#2e7d32;color:#fff" title="Encaisser le montant saisi (total ou partiel) + créditer la caisse">💵 Encaisser</button>
                     </form>
+                    {% if it.status == 'partiel' %}<span style="font-size:10px;color:#888">payé {{ '{:,.0f}'.format(it.montant_paye or 0).replace(',', ' ') }} / {{ '{:,.0f}'.format(it.amount or 0).replace(',', ' ') }} F</span>{% endif %}
                     {% endif %}
                     {% if current_user and current_user.role in ('admin','dg','directeur','moyens_generaux','mg','magasinier') %}
                     <form method="post" action="/comptabilite/facture/{{ it.id }}/delete" style="display:inline" onsubmit="return confirm('🗑️ Supprimer définitivement la facture {{ it.reference }} ?');">
