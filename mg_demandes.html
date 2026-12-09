@@ -118,10 +118,26 @@
     <!-- projet neuf → projet obligatoire -->
     <div id="dmProjWrap" style="margin-top:10px;display:none">
         <label style="font-size:12px;color:#555">📁 Projet concerné * <span style="font-size:10px;color:#888">(obligatoire pour un projet neuf)</span></label>
+        <input type="text" id="dmProjSearch" placeholder="🔎 Rechercher un projet (réf, titre)..." oninput="dmProjFilter(this.value)" style="width:100%;padding:7px;border:1.5px solid #ddd;border-radius:6px;margin:4px 0;font-size:12px">
         <select name="project_id" id="dmProj" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:6px">
             <option value="">— Choisir le projet —</option>
             {% for pr in projets_list or [] %}<option value="{{ pr.id }}">{{ pr.reference or ('#' ~ pr.id) }} · {{ (pr.title or '')|truncate(30) }}</option>{% endfor %}
         </select>
+        <script>
+        (function(){
+            var sel=document.getElementById('dmProj'); if(!sel) return;
+            window._dmProjAll=[].slice.call(sel.options).map(function(o){return {v:o.value,t:o.text};});
+            window.dmProjFilter=function(q){
+                q=(q||'').toLowerCase().trim(); var cur=sel.value; sel.innerHTML='';
+                window._dmProjAll.forEach(function(o){
+                    if(o.v==='' || o.t.toLowerCase().indexOf(q)>-1){
+                        var op=document.createElement('option'); op.value=o.v; op.text=o.t; sel.appendChild(op);
+                    }
+                });
+                if([].slice.call(sel.options).some(function(o){return o.value===cur;})) sel.value=cur;
+            };
+        })();
+        </script>
         {% if not projets_list %}<p style="font-size:11px;color:#b8561f;background:#fff3e0;border:1px solid #ffe0b2;border-radius:6px;padding:6px 8px;margin-top:6px">⚠️ Aucun projet. Créez-le d'abord (demandez aux commerciaux) avant de poursuivre la demande.</p>
         {% else %}<p style="font-size:11px;color:#888;margin-top:4px">Si le projet n'existe pas encore, créez-le d'abord avant de poursuivre.</p>{% endif %}
     </div>
