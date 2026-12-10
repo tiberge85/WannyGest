@@ -1,0 +1,46 @@
+{% extends "base.html" %}{% block title %}WannyGest - Doublons (tous les onglets){% endblock %}{% block content %}
+<div class="page-header"><h1>🔁 Doublons — tous les onglets</h1></div>
+<div style="font-size:12px;color:#888;margin-bottom:12px">Analyse de l'agence active. Les fiches partageant le même nom (insensible aux accents et à la casse) sont regroupées. Vérifiez puis supprimez ou fusionnez. {% if total %}<b>{{ total }} doublon(s)</b> détecté(s) au total.{% endif %}</div>
+
+{% if not rapport %}
+<div class="card"><div class="card-body" style="text-align:center;color:#1A7A6D;padding:26px">✅ Aucun doublon détecté dans les onglets analysés pour cette agence.</div></div>
+{% else %}
+
+<div class="card" style="margin-bottom:14px"><div class="card-body">
+<div style="font-size:12px;font-weight:700;margin-bottom:6px">Synthèse par onglet</div>
+<div class="table-wrap"><table><thead><tr><th>Onglet</th><th style="text-align:right">Groupes de doublons</th><th style="text-align:right">Fiches en trop</th><th>Action</th></tr></thead><tbody>
+{% for r in rapport %}<tr>
+<td><a href="#t_{{ r.table }}"><b>{{ r.label }}</b></a></td>
+<td style="text-align:right">{{ r.nb_groupes }}</td>
+<td style="text-align:right;color:#c53030;font-weight:700">{{ r.nb_doublons }}</td>
+<td>{% if r.lien %}<a href="{{ r.lien }}" class="btn btn-sm btn-outline" style="font-size:10px">Outil de fusion →</a>{% else %}<span style="font-size:11px;color:#999">vérification manuelle</span>{% endif %}</td>
+</tr>{% endfor %}
+</tbody></table></div>
+</div></div>
+
+{% for r in rapport %}
+<div class="card" style="margin-bottom:14px" id="t_{{ r.table }}"><div class="card-header" style="font-weight:700">{{ r.label }} — {{ r.nb_groupes }} groupe(s), {{ r.nb_doublons }} fiche(s) en trop
+{% if r.lien %}<a href="{{ r.lien }}" class="btn btn-sm" style="float:right;background:#1565c0;color:#fff;font-size:10px">⚡ Fusionner →</a>{% endif %}
+</div><div class="card-body" style="padding:0">
+<div class="table-wrap"><table>
+<thead><tr><th>#</th>{% for c in r.name_cols %}<th>{{ c }}</th>{% endfor %}{% for c in r.show_cols %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+<tbody>
+{% for g in r.groupes %}
+<tr style="background:#f3f6fb"><td colspan="{{ 1 + r.name_cols|length + r.show_cols|length }}" style="font-weight:700;color:#444">▸ {{ g.nom }} <span style="color:#c53030">({{ g.n }} fiches)</span></td></tr>
+{% for it in g.fiches %}
+<tr><td>{{ it.id }}</td>
+{% for c in r.name_cols %}<td>{{ it[c] }}</td>{% endfor %}
+{% for c in r.show_cols %}<td style="font-size:11px;color:#555">{{ it[c] }}</td>{% endfor %}
+</tr>
+{% endfor %}
+{% endfor %}
+</tbody></table></div>
+</div></div>
+{% endfor %}
+
+{% endif %}
+
+<div class="card"><div class="card-body" style="font-size:12px;color:#555">
+Pour les <b>Fournisseurs</b> et les <b>Clients</b>, un outil de fusion existe (rattache les documents liés avant suppression, avec copie en corbeille). Pour les autres onglets, l'analyse est en lecture seule : vérifiez les fiches puis supprimez/corrigez depuis leur écran habituel. Je peux ajouter une fusion automatique sécurisée pour un onglet précis si vous le souhaitez.
+</div></div>
+{% endblock %}

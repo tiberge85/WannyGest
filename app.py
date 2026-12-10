@@ -54515,3 +54515,441 @@ def exploitation_xlsx(did):
     out = _io.BytesIO(); wb.save(out); out.seek(0)
     return send_file(out, as_attachment=True, download_name="Compte_Exploitation_%s.xlsx" % (row.get('reference', '')),
                      mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+
+# ==================== ÉTATS FINANCIERS SYSCOHADA — SYSTÈME MINIMAL DE TRÉSORERIE (SMT) — (v245) ====================
+# Liasse SMT (bilan + compte de résultat), calculs automatiques (totaux, solde, résultat) et ratios bancaires,
+# génération de la liasse PDF (page de garde + désignation + fiche R1 + bilan + compte de résultat + analyse).
+
+_SMT_IDENT = ['raison_sociale', 'sigle', 'ncc', 'rccm', 'adresse', 'code_activite', 'activite',
+              'dirigeant', 'dirigeant_qualite', 'forme_juridique', 'regime_fiscal',
+              'cga', 'expert_comptable', 'centre_depot']
+_SMT_ACTIF = [('ga_immobilisations', 'Immobilisations', 'GA'), ('gb_stocks', 'Stocks', 'GB'),
+              ('gc_clients', 'Clients et débiteurs divers', 'GC'), ('gd_caisse', 'Caisse', 'GD'),
+              ('gf_banque', 'Banque (en + ou en -)', 'GF')]
+_SMT_PASSIF = [('ha_capital', 'Capital', 'HA'), ('hb_resultat', "Résultat de l'exercice", 'HB'),
+               ('hc_emprunt', 'Emprunt', 'HC'), ('hd_fournisseurs', 'Fournisseurs et créditeurs divers', 'HD')]
+_SMT_CR = [('ka_recettes', 'Recettes sur ventes ou prestations de services', 'KA'),
+           ('kb_autres', 'Autres recettes sur activités', 'KB'),
+           ('ja_achats', 'Dépenses sur achats', 'JA'), ('jb_loyers', 'Dépenses sur loyers', 'JB'),
+           ('jc_salaires', 'Dépenses sur salaires', 'JC'), ('jd_impots', 'Dépenses sur impôts et taxes', 'JD'),
+           ('je_interets', "Charges d'intérêts", 'JE'), ('jf_autres', 'Autres dépenses sur activités', 'JF'),
+           ('d_var_stocks', 'Variation des stocks sur les achats (D)', 'VA'),
+           ('e_var_creances', 'Variation des créances (E)', 'VB'),
+           ('f_var_dettes', 'Variation des dettes d\'exploitation (F)', 'VC'),
+           ('g_dotations', 'Dotations aux amortissements (G)', 'JG')]
+_SMT_NUM_KEYS = [k for k, _, _ in _SMT_ACTIF] + [k for k, _, _ in _SMT_PASSIF] + [k for k, _, _ in _SMT_CR]
+
+def _ensure_smt_table(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS etats_financiers_smt (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, reference TEXT, exercice TEXT, titre TEXT,
+        data_json TEXT, total_actif REAL DEFAULT 0, resultat REAL DEFAULT 0,
+        created_by INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT)""")
+    conn.commit()
+
+def _smt_g(data, key, col):
+    """valeur numérique d'une rubrique pour la colonne 'n' ou 'n1'."""
+    return _expl_num((data.get(key) or {}).get(col, 0)) if isinstance(data.get(key), dict) else _expl_num(data.get(key + '_' + col, 0))
+
+def _smt_compute(data, col):
+    g = lambda k: _smt_g(data, k, col)
+    total_actif = sum(g(k) for k, _, _ in _SMT_ACTIF)
+    total_passif = sum(g(k) for k, _, _ in _SMT_PASSIF)
+    recettes_A = g('ka_recettes') + g('kb_autres')
+    depenses_B = sum(g(k) for k in ['ja_achats', 'jb_loyers', 'jc_salaires', 'jd_impots', 'je_interets', 'jf_autres'])
+    solde_C = recettes_A - depenses_B
+    resultat = solde_C + g('d_var_stocks') + g('e_var_creances') - g('f_var_dettes') - g('g_dotations')
+    capitaux_propres = g('ha_capital') + g('hb_resultat')
+    immob = g('ga_immobilisations'); stocks = g('gb_stocks'); clients = g('gc_clients')
+    fourn = g('hd_fournisseurs'); emprunt = g('hc_emprunt')
+    fr = (capitaux_propres + emprunt) - immob
+    bfr = (stocks + clients) - fourn
+    tn = fr - bfr
+    autonomie = (capitaux_propres / total_passif * 100) if total_passif else None
+    caf = g('hb_resultat') + g('g_dotations')
+    return {'total_actif': total_actif, 'total_passif': total_passif, 'recettes_A': recettes_A,
+            'depenses_B': depenses_B, 'solde_C': solde_C, 'resultat': resultat,
+            'capitaux_propres': capitaux_propres, 'fr': fr, 'bfr': bfr, 'tn': tn,
+            'autonomie': autonomie, 'caf': caf}
+
+def _smt_collect():
+    data = {}
+    for k in _SMT_IDENT:
+        data[k] = (request.form.get(k, '') or '').strip()
+    def _wn(x):
+        v = _expl_num(x)
+        try:
+            return int(v) if float(v).is_integer() else v
+        except Exception:
+            return v
+    for k in _SMT_NUM_KEYS:
+        data[k] = {'n': _wn(request.form.get(k + '_n', 0)), 'n1': _wn(request.form.get(k + '_n1', 0))}
+    data['exercice'] = (request.form.get('exercice', '') or '').strip()
+    return data
+
+def _smt_prefill():
+    p = get_doc_params()
+    data = {k: '' for k in _SMT_IDENT}
+    data['raison_sociale'] = p.get('company_name', 'RAMYA TECHNOLOGIE & INNOVATION')
+    data['ncc'] = p.get('company_ncc', '1746141B')
+    data['rccm'] = p.get('company_rccm', '')
+    data['adresse'] = p.get('company_address', '')
+    data['sigle'] = 'R.T.I'
+    data['forme_juridique'] = 'SARL'
+    data['exercice'] = str(datetime.now().year - 1)
+    for k in _SMT_NUM_KEYS:
+        data[k] = {'n': 0, 'n1': 0}
+    return data
+
+def _smt_load(did):
+    conn = _gdb(); _ensure_smt_table(conn)
+    row = conn.execute("SELECT * FROM etats_financiers_smt WHERE id=?", (did,)).fetchone()
+    conn.close()
+    if not row:
+        return None, None
+    row = dict(row)
+    try:
+        data = json.loads(row.get('data_json') or '{}')
+    except Exception:
+        data = {}
+    return row, data
+
+@app.route('/comptabilite/etats-financiers')
+@permission_required_any('comptabilite', 'compta_pro', 'financement', 'admin')
+def smt_list():
+    conn = _gdb(); _ensure_smt_table(conn)
+    rows = [dict(r) for r in conn.execute(
+        "SELECT e.*, u.full_name AS auteur FROM etats_financiers_smt e LEFT JOIN users u ON u.id=e.created_by ORDER BY e.id DESC").fetchall()]
+    conn.close()
+    return render_template('etats_smt.html', page='etats_smt', mode='list', dossiers=rows, fmt=_visa_fmt)
+
+@app.route('/comptabilite/etats-financiers/new')
+@permission_required_any('comptabilite', 'compta_pro', 'financement', 'admin')
+def smt_new():
+    data = _smt_prefill()
+    return render_template('etats_smt.html', page='etats_smt', mode='form', dossier=None, data=data,
+                           ident=_SMT_IDENT, actif=_SMT_ACTIF, passif=_SMT_PASSIF, cr=_SMT_CR,
+                           calc_n=_smt_compute(data, 'n'), calc_n1=_smt_compute(data, 'n1'), fmt=_visa_fmt)
+
+@app.route('/comptabilite/etats-financiers/<int:did>')
+@permission_required_any('comptabilite', 'compta_pro', 'financement', 'admin')
+def smt_view(did):
+    row, data = _smt_load(did)
+    if not row:
+        flash("États financiers introuvables", "error"); return redirect('/comptabilite/etats-financiers')
+    return render_template('etats_smt.html', page='etats_smt', mode='form', dossier=row, data=data,
+                           ident=_SMT_IDENT, actif=_SMT_ACTIF, passif=_SMT_PASSIF, cr=_SMT_CR,
+                           calc_n=_smt_compute(data, 'n'), calc_n1=_smt_compute(data, 'n1'), fmt=_visa_fmt)
+
+@app.route('/comptabilite/etats-financiers/save', methods=['POST'])
+@app.route('/comptabilite/etats-financiers/<int:did>/save', methods=['POST'])
+@permission_required_any('comptabilite', 'compta_pro', 'financement', 'admin')
+def smt_save(did=None):
+    data = _smt_collect()
+    exercice = data.get('exercice') or str(datetime.now().year)
+    titre = (request.form.get('titre', '') or '').strip()
+    calc = _smt_compute(data, 'n')
+    payload = json.dumps(data, ensure_ascii=False); now = datetime.now().isoformat()
+    conn = _gdb(); _ensure_smt_table(conn)
+    if did:
+        conn.execute("UPDATE etats_financiers_smt SET exercice=?, titre=?, data_json=?, total_actif=?, resultat=?, updated_at=? WHERE id=?",
+                     (exercice, titre, payload, calc['total_actif'], calc['resultat'], now, did))
+        conn.commit(); conn.close(); flash("États financiers mis à jour", "success")
+        return redirect('/comptabilite/etats-financiers/' + str(did))
+    ref = 'EF-SMT-' + exercice + '-' + datetime.now().strftime('%m%d%H%M')
+    cur = conn.execute("INSERT INTO etats_financiers_smt (reference, exercice, titre, data_json, total_actif, resultat, created_by, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                       (ref, exercice, titre, payload, calc['total_actif'], calc['resultat'], session.get('user_id'), now))
+    nid = cur.lastrowid; conn.commit(); conn.close()
+    flash("États financiers " + ref + " créés", "success")
+    return redirect('/comptabilite/etats-financiers/' + str(nid))
+
+@app.route('/comptabilite/etats-financiers/<int:did>/delete', methods=['POST'])
+@permission_required_any('comptabilite', 'compta_pro', 'financement', 'admin')
+def smt_delete(did):
+    conn = _gdb(); _ensure_smt_table(conn)
+    conn.execute("DELETE FROM etats_financiers_smt WHERE id=?", (did,))
+    conn.commit(); conn.close(); flash("Supprimé", "success")
+    return redirect('/comptabilite/etats-financiers')
+
+@app.route('/comptabilite/etats-financiers/<int:did>/pdf')
+@permission_required_any('comptabilite', 'compta_pro', 'financement', 'admin')
+def smt_pdf(did):
+    row, data = _smt_load(did)
+    if not row:
+        flash("Introuvable", "error"); return redirect('/comptabilite/etats-financiers')
+    cn = _smt_compute(data, 'n'); cn1 = _smt_compute(data, 'n1')
+    exo = data.get('exercice') or row.get('exercice') or ''
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak
+    from reportlab.lib.enums import TA_CENTER
+    import io as _io
+    ORANGE = colors.HexColor('#E8862A'); GREEN = colors.HexColor('#4E8D3E'); DGREEN = colors.HexColor('#2f6b3d')
+    DARK = colors.HexColor('#111111')
+    out = _io.BytesIO()
+    doc = SimpleDocTemplate(out, pagesize=A4, leftMargin=16*mm, rightMargin=16*mm, topMargin=14*mm, bottomMargin=12*mm)
+    ss = getSampleStyleSheet()
+    ctr = ParagraphStyle('ctr', parent=ss['Normal'], alignment=TA_CENTER, fontSize=11)
+    ctrb = ParagraphStyle('ctrb', parent=ctr, fontName='Helvetica-Bold')
+    nrm = ParagraphStyle('n', parent=ss['Normal'], fontSize=9.5)
+    sec = ParagraphStyle('s', parent=ctrb, fontSize=13, textColor=DGREEN, spaceBefore=6, spaceAfter=6)
+    story = []
+    g = lambda k, c: _smt_g(data, k, c)
+    def money(v):
+        return _visa_fmt(v) if v else '—'
+
+    # --- PAGE DE GARDE ---
+    band = Table([['', '', '']], colWidths=[59*mm, 60*mm, 59*mm], rowHeights=[6*mm])
+    band.setStyle(TableStyle([('BACKGROUND', (0,0), (0,0), ORANGE), ('BACKGROUND', (2,0), (2,0), GREEN)]))
+    story.append(band)
+    story.append(Spacer(1, 26))
+    story.append(Paragraph('MINISTÈRE EN CHARGE DES FINANCES', ctrb))
+    story.append(Paragraph('DIRECTION GÉNÉRALE DES IMPÔTS', ctrb))
+    story.append(Spacer(1, 60))
+    box = Table([[Paragraph('SUPPORT NORMALISÉ DE COLLECTE DES<br/>ÉTATS FINANCIERS DU SYSTÈME COMPTABLE OHADA<br/>(SYSCOHADA)', ParagraphStyle('b', parent=ctrb, fontSize=14, textColor=DGREEN, leading=22))]], colWidths=[165*mm])
+    box.setStyle(TableStyle([('BACKGROUND', (0,0), (-1,-1), colors.HexColor('#efefef')), ('TOPPADDING', (0,0), (-1,-1), 16), ('BOTTOMPADDING', (0,0), (-1,-1), 16)]))
+    story.append(box)
+    story.append(Spacer(1, 16))
+    story.append(Paragraph('<u>LIASSE SYSTÈME MINIMAL DE TRÉSORERIE</u>', ParagraphStyle('ls', parent=ctrb, fontSize=14, textColor=colors.HexColor('#C8820F'))))
+    story.append(PageBreak())
+
+    # --- DESIGNATION ---
+    story.append(Paragraph('RÉPUBLIQUE DE CÔTE D\'IVOIRE<br/>MINISTÈRE EN CHARGE DES FINANCES<br/>DIRECTION GÉNÉRALE DES IMPÔTS', ctr))
+    story.append(Spacer(1, 10))
+    story.append(Paragraph('CENTRE DE DÉPÔT DE : <b>' + (data.get('centre_depot') or 'DEUX PLATEAUX 1') + '</b>', ctr))
+    story.append(Spacer(1, 8))
+    story.append(Paragraph('ÉTATS FINANCIERS NORMALISÉS — SYSTÈME COMPTABLE OHADA (SYSCOHADA)', ctrb))
+    story.append(Paragraph('EXERCICE CLOS LE : <b>31/12/' + exo + '</b>', ctr))
+    story.append(Spacer(1, 10))
+    story.append(Paragraph('DÉSIGNATION DE L\'ENTITÉ', sec))
+    desig = [['DÉNOMINATION SOCIALE', data.get('raison_sociale') or ''],
+             ['SIGLE USUEL', data.get('sigle') or ''],
+             ['ADRESSE COMPLÈTE', data.get('adresse') or ''],
+             ['N° COMPTE CONTRIBUABLE (NCC)', data.get('ncc') or ''],
+             ['N° RCCM', data.get('rccm') or '']]
+    t = Table([[Paragraph(a, nrm), Paragraph('<b>' + str(b) + '</b>', nrm)] for a, b in desig], colWidths=[70*mm, 95*mm])
+    t.setStyle(TableStyle([('GRID', (0,0), (-1,-1), 0.4, DARK), ('TOPPADDING', (0,0), (-1,-1), 5), ('BOTTOMPADDING', (0,0), (-1,-1), 5)]))
+    story.append(t)
+    story.append(Spacer(1, 10))
+    story.append(Paragraph('Documents déposés : Fiche d\'identification [X] · Bilan [X] · Compte de résultat [X] · Notes annexes [X]', nrm))
+    story.append(PageBreak())
+
+    # --- FICHE R1 ---
+    story.append(Paragraph('FICHE R1 — IDENTIFICATION ET RENSEIGNEMENTS', sec))
+    r1 = [['Exercice comptable', 'du 01/01/' + exo + ' au 31/12/' + exo + ' (12 mois)'],
+          ['N° RCCM', data.get('rccm') or ''],
+          ['Code activité principale', data.get('code_activite') or ''],
+          ['Activité principale exercée', data.get('activite') or ''],
+          ['Dirigeant', (data.get('dirigeant') or '') + ((' — ' + data['dirigeant_qualite']) if data.get('dirigeant_qualite') else '')],
+          ['Forme juridique · Régime fiscal', (data.get('forme_juridique') or '') + ' · ' + (data.get('regime_fiscal') or '')],
+          ['Professionnel comptable (CGA)', data.get('cga') or ''],
+          ['Expert-comptable (attestation de visa)', data.get('expert_comptable') or '']]
+    t = Table([[Paragraph(a, nrm), Paragraph('<b>' + str(b) + '</b>', nrm)] for a, b in r1], colWidths=[62*mm, 103*mm])
+    t.setStyle(TableStyle([('GRID', (0,0), (-1,-1), 0.4, DARK), ('TOPPADDING', (0,0), (-1,-1), 5), ('BOTTOMPADDING', (0,0), (-1,-1), 5)]))
+    story.append(t)
+    story.append(PageBreak())
+
+    # --- BILAN ---
+    story.append(Paragraph('BILAN (SMT)', sec))
+    def bloc(title, rows_def, tot_lbl, tot_ref, tot_n, tot_n1):
+        head = [[Paragraph('<b>REF</b>', nrm), Paragraph('<b>' + title + '</b>', nrm), Paragraph('<b>31/12/N</b>', nrm), Paragraph('<b>31/12/N-1</b>', nrm)]]
+        for k, lab, ref in rows_def:
+            head.append([Paragraph(ref, nrm), Paragraph(lab, nrm), Paragraph(money(g(k, 'n')), nrm), Paragraph(money(g(k, 'n1')), nrm)])
+        head.append([Paragraph('<b>' + tot_ref + '</b>', nrm), Paragraph('<b>' + tot_lbl + '</b>', nrm), Paragraph('<b>' + money(tot_n) + '</b>', nrm), Paragraph('<b>' + money(tot_n1) + '</b>', nrm)])
+        t = Table(head, colWidths=[14*mm, 95*mm, 28*mm, 28*mm])
+        n = len(head)
+        t.setStyle(TableStyle([('GRID', (0,0), (-1,-1), 0.4, DARK), ('BACKGROUND', (0,0), (-1,0), colors.HexColor('#1a3a5c')), ('TEXTCOLOR', (0,0), (-1,0), colors.white),
+                               ('BACKGROUND', (0,n-1), (-1,n-1), colors.HexColor('#e9e9e9')),
+                               ('ALIGN', (2,0), (-1,-1), 'RIGHT'), ('ALIGN', (0,0), (0,-1), 'CENTER'),
+                               ('TOPPADDING', (0,0), (-1,-1), 4), ('BOTTOMPADDING', (0,0), (-1,-1), 4)]))
+        return t
+    story.append(bloc('ACTIF', _SMT_ACTIF, 'TOTAL ACTIF', 'GZ', cn['total_actif'], cn1['total_actif']))
+    story.append(Spacer(1, 8))
+    story.append(bloc('PASSIF', _SMT_PASSIF, 'TOTAL PASSIF', 'HZ', cn['total_passif'], cn1['total_passif']))
+    story.append(PageBreak())
+
+    # --- COMPTE DE RESULTAT ---
+    story.append(Paragraph('COMPTE DE RÉSULTAT (SMT)', sec))
+    cr = [[Paragraph('<b>REF</b>', nrm), Paragraph('<b>Libellé</b>', nrm), Paragraph('<b>Exercice N</b>', nrm), Paragraph('<b>Exercice N-1</b>', nrm)]]
+    def crline(ref, lab, vn, vn1, strong=False):
+        f = (lambda s: '<b>' + s + '</b>') if strong else (lambda s: s)
+        cr.append([Paragraph(f(ref), nrm), Paragraph(f(lab), nrm), Paragraph(f(money(vn)), nrm), Paragraph(f(money(vn1)), nrm)])
+    crline('KA', 'Recettes sur ventes ou prestations de services', g('ka_recettes', 'n'), g('ka_recettes', 'n1'))
+    crline('KB', 'Autres recettes sur activités', g('kb_autres', 'n'), g('kb_autres', 'n1'))
+    crline('KX', 'TOTAL DES RECETTES SUR PRODUITS (A)', cn['recettes_A'], cn1['recettes_A'], True)
+    for k, lab, ref in [('ja_achats', 'Dépenses sur achats', 'JA'), ('jb_loyers', 'Dépenses sur loyers', 'JB'),
+                        ('jc_salaires', 'Dépenses sur salaires', 'JC'), ('jd_impots', 'Dépenses sur impôts et taxes', 'JD'),
+                        ('je_interets', "Charges d'intérêts", 'JE'), ('jf_autres', 'Autres dépenses sur activités', 'JF')]:
+        crline(ref, lab, g(k, 'n'), g(k, 'n1'))
+    crline('JX', 'TOTAL DÉPENSES SUR CHARGES (B)', cn['depenses_B'], cn1['depenses_B'], True)
+    crline('KZ', 'SOLDE (C) : Excédent (+) / insuffisance (−) de recettes (A − B)', cn['solde_C'], cn1['solde_C'], True)
+    crline('VA', 'Variation des stocks (D)', g('d_var_stocks', 'n'), g('d_var_stocks', 'n1'))
+    crline('VB', 'Variation des créances (E)', g('e_var_creances', 'n'), g('e_var_creances', 'n1'))
+    crline('VC', 'Variation des dettes (F)', g('f_var_dettes', 'n'), g('f_var_dettes', 'n1'))
+    crline('JG', 'Dotations aux amortissements (G)', g('g_dotations', 'n'), g('g_dotations', 'n1'))
+    crline('KZC', 'RÉSULTAT DE L\'EXERCICE (H = C + D + E − F − G)', cn['resultat'], cn1['resultat'], True)
+    t = Table(cr, colWidths=[14*mm, 105*mm, 23*mm, 23*mm])
+    styl = [('GRID', (0,0), (-1,-1), 0.4, DARK), ('BACKGROUND', (0,0), (-1,0), colors.HexColor('#1a3a5c')), ('TEXTCOLOR', (0,0), (-1,0), colors.white),
+            ('ALIGN', (2,0), (-1,-1), 'RIGHT'), ('ALIGN', (0,0), (0,-1), 'CENTER'), ('TOPPADDING', (0,0), (-1,-1), 3), ('BOTTOMPADDING', (0,0), (-1,-1), 3)]
+    for i, rowc in enumerate(cr):
+        txt = rowc[1].text
+        if 'TOTAL' in txt or 'SOLDE' in txt or 'RÉSULTAT' in txt:
+            styl.append(('BACKGROUND', (0,i), (-1,i), colors.HexColor('#e9e9e9')))
+    t.setStyle(TableStyle(styl))
+    story.append(t)
+    story.append(PageBreak())
+
+    # --- ANALYSE & RATIOS ---
+    story.append(Paragraph('ANALYSE FINANCIÈRE & RATIOS BANCAIRES', sec))
+    rat = [('Capitaux propres (Capital + Résultat)', _visa_fmt(cn['capitaux_propres']) + ' FCFA'),
+           ('Fonds de roulement (FR)', _visa_fmt(cn['fr']) + ' FCFA'),
+           ('Besoin en fonds de roulement (BFR)', _visa_fmt(cn['bfr']) + ' FCFA'),
+           ('Trésorerie nette (FR − BFR)', _visa_fmt(cn['tn']) + ' FCFA'),
+           ('Autonomie financière (CP / Total passif)', (str(round(cn['autonomie'], 1)) + ' %') if cn['autonomie'] is not None else '—'),
+           ('Capacité d\'autofinancement (CAF = Résultat + Dotations)', _visa_fmt(cn['caf']) + ' FCFA')]
+    t = Table([[Paragraph('<b>' + a + '</b>', nrm), Paragraph(b, nrm)] for a, b in rat], colWidths=[105*mm, 60*mm])
+    t.setStyle(TableStyle([('GRID', (0,0), (-1,-1), 0.4, colors.HexColor('#cfd8dc')), ('ALIGN', (1,0), (1,-1), 'RIGHT'), ('TOPPADDING', (0,0), (-1,-1), 5), ('BOTTOMPADDING', (0,0), (-1,-1), 5)]))
+    story.append(t)
+    story.append(Spacer(1, 10))
+    story.append(Paragraph('<i>Document généré par WannyGest — format SYSCOHADA (SMT). Les états financiers doivent être accompagnés d\'une attestation de visa de l\'expert-comptable.</i>', ParagraphStyle('f', parent=nrm, fontSize=8, textColor=colors.HexColor('#666'))))
+
+    doc.build(story); out.seek(0)
+    return send_file(out, as_attachment=True, download_name="Etats_Financiers_SMT_%s.pdf" % (row.get('reference', '')), mimetype='application/pdf')
+
+
+# ==================== v246 : OUTILS ADMIN — Diagnostic connexion & Doublons tous onglets ====================
+
+def _diag_open_ro(path):
+    import sqlite3 as _sq
+    try:
+        c = _sq.connect('file:%s?mode=ro' % path, uri=True, timeout=5.0)
+    except Exception:
+        c = _sq.connect(path, timeout=5.0)
+    c.row_factory = _sq.Row
+    return c
+
+def _diag_cols(conn, table):
+    try:
+        return [r[1] for r in conn.execute("PRAGMA table_info(%s)" % table).fetchall()]
+    except Exception:
+        return []
+
+@app.route('/admin/diagnostic-connexion', methods=['GET', 'POST'])
+@permission_required('admin')
+def admin_diag_login():
+    from models import list_agencies as _la, agency_db_path as _adp
+    try:
+        agences = _la()
+    except Exception:
+        agences = [{'id': 1, 'name': 'Agence principale'}]
+    results = []
+    username = ''
+    if request.method == 'POST':
+        username = (request.form.get('username', '') or '').strip()
+        uq = username.lower()
+        for ag in agences:
+            aid = ag['id'] if isinstance(ag, dict) else ag['id']
+            aname = (ag['name'] if (isinstance(ag, dict) and ag.get('name')) else 'Agence %s' % aid)
+            info = {'agence': aname, 'agence_id': aid, 'found': False, 'rows': [], 'client_rows': [], 'echecs': None, 'erreur': None}
+            try:
+                conn = _diag_open_ro(_adp(aid))
+                ucols = _diag_cols(conn, 'users')
+                if ucols:
+                    for r in conn.execute("SELECT * FROM users WHERE LOWER(TRIM(username))=? OR LOWER(TRIM(full_name))=?", (uq, uq)).fetchall():
+                        d = dict(r)
+                        info['rows'].append({
+                            'id': d.get('id'), 'username': d.get('username'), 'full_name': d.get('full_name'),
+                            'role': d.get('role'), 'is_active': d.get('is_active'),
+                            'totp_enabled': d.get('totp_enabled'), 'must_change': d.get('must_change_password'),
+                            'last_login': d.get('last_login'),
+                            'exact': (d.get('username') == username),
+                        })
+                    info['found'] = len(info['rows']) > 0
+                # client_users
+                if _diag_cols(conn, 'client_users'):
+                    for r in conn.execute("SELECT * FROM client_users WHERE LOWER(TRIM(username))=?", (uq,)).fetchall():
+                        d = dict(r)
+                        info['client_rows'].append({'id': d.get('id'), 'username': d.get('username'),
+                            'full_name': d.get('full_name'), 'is_active': d.get('is_active'),
+                            'account_status': d.get('account_status'), 'last_login': d.get('last_login')})
+                # tentatives échouées 15 min
+                if _diag_cols(conn, 'login_attempts'):
+                    try:
+                        info['echecs'] = conn.execute(
+                            "SELECT COUNT(*) FROM login_attempts WHERE username=? AND success=0 AND created_at >= datetime('now','-15 minutes')",
+                            (username,)).fetchone()[0]
+                    except Exception:
+                        info['echecs'] = None
+                conn.close()
+            except Exception as e:
+                info['erreur'] = str(e)
+            results.append(info)
+    return render_template('admin_diag_login.html', page='diag_login', username=username, results=results)
+
+
+# ---- Doublons tous onglets ----
+import unicodedata as _ud246
+def _dbl_norm(s):
+    import re as _re
+    s = (s or '').strip().lower()
+    s = ''.join(ch for ch in _ud246.normalize('NFD', s) if _ud246.category(ch) != 'Mn')
+    s = _re.sub(r'\s+', ' ', s)
+    return s
+
+# (table, libellé, colonnes-nom candidates, colonnes-affichage, lien outil fusion si dispo)
+_DBL_TABLES = [
+    ('clients', 'Clients', ['name', 'nom'], ['tel', 'email', 'city'], '/clients'),
+    ('suppliers', 'Fournisseurs', ['nom', 'name'], ['tel', 'email'], '/fournisseurs/doublons'),
+    ('mg_stock_articles', 'Articles / Catalogue', ['designation', 'nom', 'name', 'libelle'], ['reference', 'unite'], None),
+    ('projects', 'Projets', ['name', 'nom'], ['status'], None),
+    ('prestataires', 'Prestataires', ['nom', 'name'], ['metier', 'tel'], None),
+    ('compta_comptes', 'Comptes comptables', ['numero'], ['nom', 'type'], None),
+    ('caisses', 'Caisses', ['name', 'nom'], ['type_compte'], None),
+    ('tresorerie_comptes_bancaires', 'Comptes bancaires', ['name', 'intitule', 'libelle', 'nom'], ['numero', 'banque'], None),
+    ('employees', 'Employés', ['name', 'nom'], ['poste', 'department'], None),
+    ('users', 'Utilisateurs', ['username'], ['full_name', 'role', 'is_active'], None),
+]
+
+def _dbl_scan(conn):
+    out = []
+    for table, label, name_cands, show_cands, lien in _DBL_TABLES:
+        cols = _diag_cols(conn, table)
+        if not cols:
+            continue
+        name_cols = [c for c in name_cands if c in cols]
+        if not name_cols:
+            continue
+        show_cols = [c for c in show_cands if c in cols]
+        sel = ['id'] + name_cols + [c for c in show_cols if c not in name_cols]
+        try:
+            rows = [dict(r) for r in conn.execute("SELECT %s FROM %s" % (', '.join(sel), table)).fetchall()]
+        except Exception:
+            continue
+        groupes = {}
+        for r in rows:
+            cle = ' '.join(_dbl_norm(str(r.get(c, ''))) for c in name_cols).strip()
+            if not cle or cle == 'none':
+                continue
+            groupes.setdefault(cle, []).append(r)
+        dups = []
+        for cle, items in groupes.items():
+            if len(items) > 1:
+                disp = ' / '.join(str(items[0].get(c, '')) for c in name_cols if items[0].get(c))
+                dups.append({'cle': cle, 'nom': disp, 'fiches': items, 'n': len(items)})
+        if dups:
+            dups.sort(key=lambda g: g['n'], reverse=True)
+            out.append({'table': table, 'label': label, 'name_cols': name_cols, 'show_cols': show_cols,
+                        'lien': lien, 'groupes': dups, 'nb_groupes': len(dups),
+                        'nb_doublons': sum(g['n'] - 1 for g in dups)})
+    return out
+
+@app.route('/admin/doublons')
+@permission_required('admin')
+def admin_doublons():
+    conn = _gdb()
+    rapport = _dbl_scan(conn)
+    conn.close()
+    total = sum(r['nb_doublons'] for r in rapport)
+    return render_template('admin_doublons.html', page='admin_doublons', rapport=rapport, total=total)
