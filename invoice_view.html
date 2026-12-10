@@ -65,10 +65,20 @@
     <td style="text-align:right;font-weight:600">{{ '{:,.0f}'.format(it.get('total') or (_pu * _q)) }}</td>
     </tr>{% endfor %}</tbody></table>
     {% endif %}
-    <div style="display:flex;justify-content:flex-end;gap:20px;padding:12px;background:#f0f4f8;border-radius:8px;font-size:13px">
-        {% if inv.total_ht and inv.total_ht != '0' %}<div>HT: <strong>{{ '{:,.0f}'.format(inv.total_ht|float) }}</strong></div>
-        <div>TVA: <strong>{{ '{:,.0f}'.format(inv.tva|float if inv.tva else 0) }}</strong></div>{% endif %}
-        <div style="font-size:18px;font-weight:800;color:#1A7A6D">TTC: {{ '{:,.0f}'.format(inv.amount) }} FCFA</div>
+    {% set _ht = inv.total_ht|float if inv.total_ht else 0 %}
+    {% set _mo = inv.main_oeuvre|float if inv.main_oeuvre else 0 %}
+    {% set _rem = inv.remise|float if inv.remise else 0 %}
+    {% set _pf = inv.petites_fournitures|float if inv.petites_fournitures else 0 %}
+    {% set _tva = inv.tva|float if inv.tva else 0 %}
+    <div style="display:flex;justify-content:flex-end;margin-top:4px">
+      <table style="font-size:13px;min-width:320px">
+        {% if _ht %}<tr><td style="padding:3px 16px 3px 0;text-align:right">Total HT (pièces)</td><td style="text-align:right;font-weight:600">{{ '{:,.0f}'.format(_ht) }} F</td></tr>{% endif %}
+        {% if _mo %}<tr><td style="padding:3px 16px 3px 0;text-align:right">Main d'œuvre</td><td style="text-align:right">{{ '{:,.0f}'.format(_mo) }} F</td></tr>{% endif %}
+        {% if _rem %}<tr><td style="padding:3px 16px 3px 0;text-align:right;color:#c53030">Remise</td><td style="text-align:right;color:#c53030">- {{ '{:,.0f}'.format(_rem) }} F</td></tr>{% endif %}
+        {% if _pf %}<tr><td style="padding:3px 16px 3px 0;text-align:right">Petites fournitures</td><td style="text-align:right">{{ '{:,.0f}'.format(_pf) }} F</td></tr>{% endif %}
+        {% if _tva %}<tr><td style="padding:3px 16px 3px 0;text-align:right">TVA</td><td style="text-align:right">{{ '{:,.0f}'.format(_tva) }} F</td></tr>{% endif %}
+        <tr><td style="padding:8px 16px 3px 0;text-align:right;font-size:17px;font-weight:800;color:#1A7A6D">Total TTC</td><td style="text-align:right;font-size:17px;font-weight:800;color:#1A7A6D">{{ '{:,.0f}'.format(inv.amount) }} F</td></tr>
+      </table>
     </div>
     {% if inv.description %}<div style="margin-top:12px;padding:10px;background:#f8faf9;border-radius:8px;font-size:12px"><strong>Notes :</strong> {{ inv.description }}</div>{% endif %}
     {% if inv.notes and inv.notes != inv.description %}<div style="margin-top:8px;padding:10px;background:#fff3e0;border-radius:8px;font-size:12px">{{ inv.notes }}</div>{% endif %}
