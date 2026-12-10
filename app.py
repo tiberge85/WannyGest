@@ -10960,36 +10960,41 @@ def devis_to_invoice(did):
     except Exception as _e:
         print(f"[v180] garde marge conversion : {_e}", flush=True)
 
-    # v174 : calcul TVA (montant du devis) + choix appliquer/retirer la TVA
-    d_ttc = float(d.get('total_ttc') or 0)
-    d_tva_amt = float(d.get('tva_amount') or 0)
-    d_had_tva = bool(d.get('tva_active')) and d_tva_amt > 0
+    # v247 : le montant et le détail de la facture sont RECALCULÉS à partir des COMPOSANTS
+    # du devis (pièces + main d'œuvre + petites fournitures − remise + TVA), au lieu de
+    # faire confiance au total_ttc stocké. Corrige deux bugs de la conversion :
+    #  - la remise / main d'œuvre / petites fournitures étaient PERDUES (colonnes absentes) ;
+    #  - le montant changeait (ex. 1 050 000 → 1 122 500 : la remise était réintégrée).
+    pieces_ht = _to_float(d.get('total_ht', 0), 0)           # sous-total pièces (lignes)
+    mo  = _to_float(d.get('main_oeuvre', 0), 0)              # main d'œuvre
+    pf  = _to_float(d.get('petites_fournitures', 0), 0)      # petites fournitures
+    rem = _to_float(d.get('remise', 0), 0)                   # remise globale
     rate = float(d.get('tva_rate') or 18)
-    base_ht = round(d_ttc - d_tva_amt, 2) if d_had_tva else d_ttc  # montant hors TVA du devis
+    d_had_tva = bool(d.get('tva_active')) and _to_float(d.get('tva_amount'), 0) > 0
+    base_ht = pieces_ht + mo                                 # base taxable (pièces + main d'œuvre)
+    net_ht  = base_ht + pf - rem                             # total HT après fournitures et remise
 
     # Étape de confirmation : laisse cocher/décocher la TVA avant de convertir
     if request.args.get('go') != '1':
         default_tva = d_had_tva
         return render_template('devis_convert_confirm.html', page='devis', d=d, did=did,
-                               base_ht=base_ht, rate=rate, default_tva=default_tva,
-                               tva_preview=round(base_ht * rate / 100, 2))
+                               base_ht=net_ht, rate=rate, default_tva=default_tva,
+                               tva_preview=round((base_ht - rem) * rate / 100))
 
     _p = (request.args.get('tva') or '').strip().lower()
     apply_tva = (_p not in ('0', 'false', 'off', 'no', ''))
-    if apply_tva:
-        tva_amount = round(base_ht * rate / 100, 2)
-    else:
-        tva_amount = 0.0
-    total_ttc = round(base_ht + tva_amount, 2)
+    tva_amount = round((base_ht - rem) * rate / 100) if apply_tva else 0.0
+    total_ttc = net_ht + tva_amount                         # = pièces + MO + PF − remise + TVA
 
     ref = f"FAC-{datetime.now().strftime('%Y%m%d%H%M%S')}"
-    conn = _gdb()
+    conn = _gdb(); _ensure_invoice_breakdown(conn)
     conn.execute("""INSERT INTO invoices (reference, client_name, client_id, amount, objet,
-        total_ht, tva, total_ttc, items_json, devis_id, status, notes)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+        total_ht, tva, tva_amount, tva_active, tva_rate, total_ttc, main_oeuvre, remise,
+        petites_fournitures, items_json, devis_id, status, notes)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (ref, d.get('client_name',''), d.get('client_id'), total_ttc,
-         d.get('objet',''), base_ht, tva_amount,
-         total_ttc, d.get('items_json',''), did, 'a_envoyer',
+         d.get('objet',''), pieces_ht, tva_amount, tva_amount, (1 if apply_tva else 0), rate, total_ttc,
+         mo, rem, pf, d.get('items_json',''), did, 'a_envoyer',
          f"Convertie depuis devis {d.get('reference','')}" + (" (sans TVA)" if not apply_tva else "")))
     conn.commit(); conn.close()
     user = get_user_by_id(session['user_id'])
@@ -11013,6 +11018,8 @@ def devis_to_invoice(did):
 @permission_required('comptabilite')
 def invoice_view(fid):
     conn = _gdb()
+    try: _ensure_invoice_breakdown(conn)   # v247 : colonnes + réparation des factures converties
+    except Exception: pass
     inv = conn.execute("SELECT * FROM invoices WHERE id=?", (fid,)).fetchone()
     conn.close()
     if not inv: flash("Facture non trouvée","error"); return redirect(url_for('comptabilite_page'))
@@ -11115,10 +11122,10 @@ def _build_invoice_pdf_data(inv_row, conn):
         'objet': inv.get('objet') or inv.get('description','') or '',
         'items_json': json.dumps(items),
         'total_ht': _f(inv.get('total_ht')),
-        'petites_fournitures': 0,
+        'petites_fournitures': _f(inv.get('petites_fournitures')),
         'total_ttc': _f(inv.get('total_ttc')) or _f(inv.get('amount')),
-        'main_oeuvre': 0,
-        'remise': 0,
+        'main_oeuvre': _f(inv.get('main_oeuvre')),
+        'remise': _f(inv.get('remise')),
         'tva_active': bool(inv.get('tva_active')) or _f(inv.get('tva')) > 0,
         'tva_rate': _f(inv.get('tva_rate')) or 18,
         'tva_amount': _f(inv.get('tva')),
@@ -54953,3 +54960,70 @@ def admin_doublons():
     conn.close()
     total = sum(r['nb_doublons'] for r in rapport)
     return render_template('admin_doublons.html', page='admin_doublons', rapport=rapport, total=total)
+
+
+# ==================== v247 : Facture — conserver remise / main d'œuvre / petites fournitures ====================
+# La conversion devis→facture perdait ces 3 composants (colonnes absentes) et recalculait un
+# montant erroné (remise réintégrée). On ajoute les colonnes, et on RÉPARE les factures déjà
+# converties en relisant les composants du devis source.
+
+def _ensure_invoice_breakdown(conn):
+    for col in ('main_oeuvre', 'remise', 'petites_fournitures'):
+        try:
+            conn.execute("ALTER TABLE invoices ADD COLUMN %s REAL DEFAULT 0" % col)
+        except Exception:
+            pass
+    conn.commit()
+    try:
+        _backfill_invoice_breakdown(conn)
+    except Exception as _e:
+        print("[v247] backfill facture err: %s" % _e, flush=True)
+
+def _backfill_invoice_breakdown(conn):
+    # Exécuté une seule fois par base (drapeau dans app_settings).
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT)")
+        done = conn.execute("SELECT value FROM app_settings WHERE key='v247_invoice_breakdown_done'").fetchone()
+        if done:
+            return
+    except Exception:
+        return
+    rows = conn.execute("""SELECT id, devis_id, COALESCE(tva_active,0) tva_active, tva_rate,
+                                  main_oeuvre, remise, petites_fournitures
+                           FROM invoices WHERE devis_id IS NOT NULL""").fetchall()
+    nb = 0
+    for inv in rows:
+        inv = dict(inv)
+        # Ne réparer que les factures dont le détail n'a jamais été renseigné (bug pré-v247)
+        if any(_to_float(inv.get(c), 0) for c in ('main_oeuvre', 'remise', 'petites_fournitures')):
+            continue
+        dv = conn.execute("SELECT total_ht, main_oeuvre, remise, petites_fournitures, tva_rate FROM devis WHERE id=?",
+                          (inv['devis_id'],)).fetchone()
+        if not dv:
+            continue
+        dv = dict(dv)
+        pieces = _to_float(dv.get('total_ht'), 0)
+        mo = _to_float(dv.get('main_oeuvre'), 0)
+        rem = _to_float(dv.get('remise'), 0)
+        pf = _to_float(dv.get('petites_fournitures'), 0)
+        if not (mo or rem or pf):
+            continue  # rien à réparer pour cette facture
+        rate = float(inv.get('tva_rate') or dv.get('tva_rate') or 18)
+        apply_tva = bool(inv.get('tva_active'))
+        base_ht = pieces + mo
+        tva = round((base_ht - rem) * rate / 100) if apply_tva else 0
+        total_ttc = base_ht + pf - rem + tva
+        conn.execute("""UPDATE invoices SET total_ht=?, main_oeuvre=?, remise=?, petites_fournitures=?,
+                        tva=?, tva_amount=?, tva_rate=?, total_ttc=?, amount=? WHERE id=?""",
+                     (pieces, mo, rem, pf, tva, tva, rate, total_ttc, total_ttc, inv['id']))
+        nb += 1
+    conn.execute("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('v247_invoice_breakdown_done', '1')")
+    conn.commit()
+    if nb:
+        print("[v247] %d facture(s) réparée(s) : remise/main d'œuvre/petites fournitures restaurées + montant recalculé." % nb, flush=True)
+
+# Migration immédiate sur la base par défaut (les autres agences sont migrées à la volée).
+try:
+    _v247c = _gdb(); _ensure_invoice_breakdown(_v247c); _v247c.close()
+except Exception as _e:
+    print("[v247] ensure invoice breakdown err: %s" % _e, flush=True)
