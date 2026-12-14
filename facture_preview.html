@@ -23,13 +23,13 @@
     .no-print, .sidebar, .mobile-toggle, .mobile-overlay, .page-header,
     .chat-fab, .notif-toast, [style*="ticker"], .modifier-block, .actions-block,
     .fac-print-bar { display:none !important }
-    html, body { background:#fff !important; margin:0 !important; padding:0 !important; height:auto !important }
-    .main { margin:0 !important; padding:0 !important; width:100% !important }
-    /* v162 : on GARDE tout le contenu (signatures, conditions…) mais on COMPACTE pour tenir sur 1 page.
-       Le pied de page reste EN BAS (flex, sans position fixe → pas de page blanche). */
+    html, body { background:#fff !important; margin:0 !important; padding:0 !important; height:auto !important; min-height:0 !important; overflow:visible !important }
+    .main { margin:0 !important; padding:0 !important; width:100% !important; display:block !important; height:auto !important; min-height:0 !important; overflow:visible !important }
+    /* v249 : flux bloc simple (pas de flex ni min-height:281mm) → évite les pages blanches sous Safari.
+       Le pied de page suit le contenu au lieu d'être poussé en bas par flex. */
     .invoice-doc { box-shadow:none !important; max-width:100% !important; width:100% !important; margin:0 !important;
         border:none !important; padding:8mm 9mm !important; font-size:9px !important;
-        display:flex !important; flex-direction:column !important; min-height:281mm !important; box-sizing:border-box !important }
+        display:block !important; min-height:0 !important; height:auto !important; overflow:visible !important; box-sizing:border-box !important }
     .inv-header { padding-bottom:4px !important; margin-bottom:6px !important; border-bottom-width:2px !important }
     .inv-logo-block img { height:34px !important }
     .inv-company-name { font-size:13px !important }
@@ -53,8 +53,8 @@
     .sig-line { height:24px !important; margin:4px 0 2px !important }
     .sig-name { font-size:9px !important }
     .sig-role, .sig-date { font-size:8px !important }
-    /* pied de page poussé tout en bas de la page */
-    .inv-footer { margin-top:auto !important; padding-top:6px !important; font-size:8px !important }
+    /* v249 : pied de page en flux normal (margin-top:auto nécessitait flex → pages blanches Safari) */
+    .inv-footer { margin-top:14px !important; padding-top:6px !important; font-size:8px !important }
     .inv-header, .inv-parties, .inv-table, .inv-totals, .inv-signatures { page-break-inside:avoid; break-inside:avoid }
     /* @page sans marge → enlève l'entête/pied du navigateur (titre, date, URL, « Page X sur Y ») */
     @page { size:A4 portrait; margin:0 }
