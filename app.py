@@ -29590,6 +29590,42 @@ def get_project_by_id_full(pid):
            FROM wf_project_materials m 
            LEFT JOIN mg_stock_articles a ON m.mg_equipement_id = a.id
            WHERE m.project_id=? ORDER BY m.id""", (pid,)).fetchall()]
+    # v253 : auto-rattachement au catalogue des lignes « hors catalogue » (mg_equipement_id null)
+    # dont la RÉFÉRENCE ou la DÉSIGNATION correspond exactement à un article du catalogue de l'agence.
+    # Corrige les lignes saisies à la main ou ajoutées avant la création de l'article au catalogue.
+    _relinked = False
+    for m in p['materials']:
+        if m.get('mg_equipement_id'):
+            continue
+        nm = (m.get('material_name') or '').strip()
+        if not nm:
+            continue
+        ref_part = nm.split('—')[0].strip() if '—' in nm else nm
+        desig_part = nm.split('—', 1)[1].strip() if '—' in nm else nm
+        try:
+            art = conn.execute("""SELECT id, designation, prix_unitaire,
+                    COALESCE(stock_initial,0)
+                      + COALESCE((SELECT SUM(quantite) FROM mg_stock_entries WHERE article_id=mg_stock_articles.id),0)
+                      - COALESCE((SELECT SUM(quantite) FROM mg_stock_exits WHERE article_id=mg_stock_articles.id),0) AS stock_actuel
+                    FROM mg_stock_articles
+                    WHERE UPPER(TRIM(reference))=UPPER(?) OR UPPER(TRIM(designation))=UPPER(?) OR UPPER(TRIM(designation))=UPPER(?)
+                    LIMIT 1""", (ref_part, desig_part, nm)).fetchone()
+        except Exception:
+            art = None
+        if art:
+            art = dict(art)
+            m['mg_equipement_id'] = art['id']
+            m['article_designation'] = art['designation']
+            m['article_prix'] = art['prix_unitaire']
+            m['stock_actuel'] = art['stock_actuel']
+            try:
+                conn.execute("UPDATE wf_project_materials SET mg_equipement_id=? WHERE id=?", (art['id'], m['id']))
+                _relinked = True
+            except Exception:
+                pass
+    if _relinked:
+        try: conn.commit()
+        except Exception: pass
     # v103 : recalculer "available" en temps réel selon stock_actuel vs quantity
     for m in p['materials']:
         if m.get('mg_equipement_id') and m.get('stock_actuel') is not None:
