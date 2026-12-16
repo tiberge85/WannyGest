@@ -11112,6 +11112,28 @@ def _build_invoice_pdf_data(inv_row, conn):
     def _f(v):
         try: return float(v) if v not in (None, '') else 0.0
         except: return 0.0
+    # v252 : facture « montant global » — la/les ligne(s) n'ont pas de prix unitaire
+    # (prix resté à 0) mais un montant existe sur la facture. On reporte le montant
+    # sur la ligne pour qu'il apparaisse, au lieu d'afficher « 0 ».
+    total_ht_final = _f(inv.get('total_ht'))
+    try:
+        _isum = sum(_f(it.get('prix')) * (_f(it.get('qty')) or 1) - _f(it.get('remise', 0)) for it in items)
+    except Exception:
+        _isum = 0
+    if items and _isum == 0:
+        _mo = _f(inv.get('main_oeuvre')); _pf = _f(inv.get('petites_fournitures'))
+        _rem = _f(inv.get('remise')); _tva = _f(inv.get('tva'))
+        _amt = _f(inv.get('total_ttc')) or _f(inv.get('amount'))
+        _base = total_ht_final
+        if _base <= 0 and _amt > 0:
+            _base = _amt - _tva - _pf + _rem - _mo
+            if _base <= 0:
+                _base = _amt
+        if _base > 0:
+            items[0]['prix'] = _base
+            items[0]['qty'] = _f(items[0].get('qty')) or 1
+            items[0]['remise'] = _f(items[0].get('remise', 0))
+            total_ht_final = _base
     return {
         'doc_type': 'facture',
         'reference': inv.get('reference', ''),
@@ -11121,7 +11143,7 @@ def _build_invoice_pdf_data(inv_row, conn):
         'client_code': client_code,
         'objet': inv.get('objet') or inv.get('description','') or '',
         'items_json': json.dumps(items),
-        'total_ht': _f(inv.get('total_ht')),
+        'total_ht': total_ht_final,
         'petites_fournitures': _f(inv.get('petites_fournitures')),
         'total_ttc': _f(inv.get('total_ttc')) or _f(inv.get('amount')),
         'main_oeuvre': _f(inv.get('main_oeuvre')),
