@@ -55085,3 +55085,327 @@ try:
     _v247c = _gdb(); _ensure_invoice_breakdown(_v247c); _v247c.close()
 except Exception as _e:
     print("[v247] ensure invoice breakdown err: %s" % _e, flush=True)
+
+
+# ==================== v254 : MODULE FICHES MATÉRIEL — sortie & suivi d'installation ====================
+# Fiche générée depuis un projet, pré-remplie du devis validé ; quantités remises + manquants ;
+# modifiable à tout moment pendant l'installation (journal des modifications) ; clôture qui verrouille ;
+# signatures coordination / moyens généraux / technicien ; PDF ; archivage par projet et agence.
+
+_FM_STATUTS = {'brouillon': 'Brouillon', 'remise': 'Matériel remis',
+               'recu': 'Reçu technicien', 'cloture': 'Clôturée'}
+
+def _ensure_fiche_materiel(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS fiche_materiel (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, reference TEXT, project_id INTEGER, devis_id INTEGER,
+        devis_reference TEXT, project_title TEXT, client_name TEXT, site TEXT, date_installation TEXT,
+        coordinateur TEXT, remis_par TEXT, remise_datetime TEXT, recu_par TEXT, recu_tel TEXT,
+        techniciens TEXT, materiel_utilise TEXT, notes TEXT, status TEXT DEFAULT 'brouillon',
+        sig_coord TEXT, sig_coord_at TEXT, sig_mg TEXT, sig_mg_at TEXT, sig_tech TEXT, sig_tech_at TEXT,
+        cloture_at TEXT, cloture_by TEXT, created_by INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS fiche_materiel_lignes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, fiche_id INTEGER, designation TEXT, reference TEXT,
+        qte_necessaire REAL DEFAULT 0, qte_remise REAL DEFAULT 0, qte_manquante REAL DEFAULT 0,
+        observation TEXT, sort_order INTEGER DEFAULT 0)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS fiche_materiel_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, fiche_id INTEGER, user_id INTEGER, user_name TEXT,
+        action TEXT, detail TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    conn.commit()
+
+def _fm_user_name():
+    try:
+        u = get_user_by_id(session.get('user_id'))
+        return (u.get('full_name') if u else '') or 'Utilisateur'
+    except Exception:
+        return 'Utilisateur'
+
+def _fm_log(conn, fid, action, detail=''):
+    try:
+        conn.execute("INSERT INTO fiche_materiel_history (fiche_id, user_id, user_name, action, detail, created_at) VALUES (?,?,?,?,?,?)",
+                     (fid, session.get('user_id'), _fm_user_name(), action, detail, datetime.now().isoformat()))
+    except Exception:
+        pass
+
+def _fm_num(v, d=0):
+    try:
+        s = str(v).replace(' ', '').replace(',', '.')
+        return float(s) if s not in ('', 'None') else d
+    except Exception:
+        return d
+
+def _fm_catalog_ref(conn, designation):
+    """Cherche une référence catalogue par désignation (best effort)."""
+    try:
+        r = conn.execute("SELECT reference FROM mg_stock_articles WHERE UPPER(TRIM(designation))=UPPER(TRIM(?)) LIMIT 1", (designation or '',)).fetchone()
+        return (r['reference'] if r else '') or ''
+    except Exception:
+        return ''
+
+def _fm_load(conn, fid):
+    row = conn.execute("SELECT * FROM fiche_materiel WHERE id=?", (fid,)).fetchone()
+    if not row:
+        return None, [], []
+    row = dict(row)
+    lignes = [dict(r) for r in conn.execute("SELECT * FROM fiche_materiel_lignes WHERE fiche_id=? ORDER BY sort_order, id", (fid,)).fetchall()]
+    hist = [dict(r) for r in conn.execute("SELECT * FROM fiche_materiel_history WHERE fiche_id=? ORDER BY id DESC LIMIT 60", (fid,)).fetchall()]
+    row['total_manquants'] = sum(_fm_num(l.get('qte_manquante')) for l in lignes)
+    return row, lignes, hist
+
+@app.route('/fiches-materiel')
+@login_required
+def fm_list():
+    conn = _gdb(); _ensure_fiche_materiel(conn)
+    rows = [dict(r) for r in conn.execute(
+        "SELECT f.*, (SELECT COALESCE(SUM(qte_manquante),0) FROM fiche_materiel_lignes WHERE fiche_id=f.id) AS manquants "
+        "FROM fiche_materiel f ORDER BY f.id DESC").fetchall()]
+    conn.close()
+    return render_template('fiche_materiel.html', page='fiche_materiel', mode='list', fiches=rows, statuts=_FM_STATUTS)
+
+@app.route('/fiches-materiel/new', methods=['GET', 'POST'])
+@login_required
+def fm_new():
+    conn = _gdb(); _ensure_fiche_materiel(conn)
+    if request.method == 'GET':
+        projets = [dict(r) for r in conn.execute(
+            "SELECT id, reference, title, client_name, devis_id, devis_reference FROM wf_projects ORDER BY id DESC LIMIT 300").fetchall()]
+        conn.close()
+        return render_template('fiche_materiel.html', page='fiche_materiel', mode='new', projets=projets)
+    # POST : créer depuis un projet
+    pid = request.form.get('project_id')
+    proj = conn.execute("SELECT * FROM wf_projects WHERE id=?", (pid,)).fetchone() if pid else None
+    proj = dict(proj) if proj else {}
+    ref = 'FSM-' + datetime.now().strftime('%Y%m%d%H%M%S')
+    date_inst = (proj.get('start_date') or proj.get('delivery_date') or '')[:10]
+    coord = ''
+    if proj.get('coordinator_id'):
+        cu = conn.execute("SELECT full_name FROM users WHERE id=?", (proj['coordinator_id'],)).fetchone()
+        coord = (cu['full_name'] if cu else '') or ''
+    cur = conn.execute("""INSERT INTO fiche_materiel
+        (reference, project_id, devis_id, devis_reference, project_title, client_name, site,
+         date_installation, coordinateur, status, created_by, created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,'brouillon',?,?)""",
+        (ref, proj.get('id'), proj.get('devis_id'), proj.get('devis_reference'),
+         proj.get('title') or proj.get('reference') or '', proj.get('client_name') or '',
+         proj.get('description') or '', date_inst, coord, session.get('user_id'), datetime.now().isoformat()))
+    fid = cur.lastrowid
+    # Pré-remplissage des lignes depuis le devis validé du projet
+    nbl = 0
+    if proj.get('devis_id'):
+        dv = conn.execute("SELECT items_json FROM devis WHERE id=?", (proj['devis_id'],)).fetchone()
+        if dv:
+            try:
+                items = json.loads(dv['items_json'] or '[]')
+            except Exception:
+                items = []
+            for i, it in enumerate(items):
+                if not isinstance(it, dict):
+                    continue
+                desig = (it.get('designation') or it.get('name') or '').strip()
+                if not desig:
+                    continue
+                qte = _fm_num(it.get('qty', it.get('quantity', 1)), 1) or 1
+                ref_c = _fm_catalog_ref(conn, desig)
+                conn.execute("""INSERT INTO fiche_materiel_lignes
+                    (fiche_id, designation, reference, qte_necessaire, qte_remise, qte_manquante, observation, sort_order)
+                    VALUES (?,?,?,?,0,?,?,?)""",
+                    (fid, desig, ref_c, qte, qte, '', i))
+                nbl += 1
+    _fm_log(conn, fid, 'Création', "Fiche créée depuis le projet %s — %d ligne(s) pré-remplie(s) depuis le devis %s" %
+            (proj.get('reference') or '—', nbl, proj.get('devis_reference') or '—'))
+    conn.commit(); conn.close()
+    flash("Fiche matériel %s créée (%d ligne(s) depuis le devis)" % (ref, nbl), "success")
+    return redirect('/fiches-materiel/' + str(fid))
+
+@app.route('/fiches-materiel/<int:fid>')
+@login_required
+def fm_view(fid):
+    conn = _gdb(); _ensure_fiche_materiel(conn)
+    fiche, lignes, hist = _fm_load(conn, fid)
+    conn.close()
+    if not fiche:
+        flash("Fiche introuvable", "error"); return redirect('/fiches-materiel')
+    return render_template('fiche_materiel.html', page='fiche_materiel', mode='form',
+                           fiche=fiche, lignes=lignes, hist=hist, statuts=_FM_STATUTS)
+
+@app.route('/fiches-materiel/<int:fid>/save', methods=['POST'])
+@login_required
+def fm_save(fid):
+    conn = _gdb(); _ensure_fiche_materiel(conn)
+    f = conn.execute("SELECT status FROM fiche_materiel WHERE id=?", (fid,)).fetchone()
+    if not f:
+        conn.close(); flash("Fiche introuvable", "error"); return redirect('/fiches-materiel')
+    if f['status'] == 'cloture':
+        conn.close(); flash("Fiche clôturée — rouvrez-la pour la modifier.", "error"); return redirect('/fiches-materiel/' + str(fid))
+    # En-tête
+    conn.execute("""UPDATE fiche_materiel SET site=?, date_installation=?, coordinateur=?, remis_par=?,
+        remise_datetime=?, recu_par=?, recu_tel=?, techniciens=?, materiel_utilise=?, notes=?, updated_at=? WHERE id=?""",
+        (request.form.get('site', ''), request.form.get('date_installation', ''),
+         request.form.get('coordinateur', ''), request.form.get('remis_par', ''),
+         request.form.get('remise_datetime', ''), request.form.get('recu_par', ''),
+         request.form.get('recu_tel', ''), request.form.get('techniciens', ''),
+         request.form.get('materiel_utilise', ''), request.form.get('notes', ''),
+         datetime.now().isoformat(), fid))
+    # Lignes : on remplace l'ensemble (ids transmis par le formulaire)
+    conn.execute("DELETE FROM fiche_materiel_lignes WHERE fiche_id=?", (fid,))
+    i = 0; nb = 0
+    while request.form.get('l_designation_%d' % i) is not None:
+        desig = (request.form.get('l_designation_%d' % i, '') or '').strip()
+        if desig:
+            qn = _fm_num(request.form.get('l_necessaire_%d' % i, 0))
+            qr = _fm_num(request.form.get('l_remise_%d' % i, 0))
+            qm = qn - qr
+            if qm < 0:
+                qm = 0
+            conn.execute("""INSERT INTO fiche_materiel_lignes
+                (fiche_id, designation, reference, qte_necessaire, qte_remise, qte_manquante, observation, sort_order)
+                VALUES (?,?,?,?,?,?,?,?)""",
+                (fid, desig, request.form.get('l_reference_%d' % i, ''), qn, qr, qm,
+                 request.form.get('l_observation_%d' % i, ''), nb))
+            nb += 1
+        i += 1
+    # Avancement de statut automatique (sans régresser)
+    cur = conn.execute("SELECT status FROM fiche_materiel WHERE id=?", (fid,)).fetchone()['status']
+    new_status = cur
+    if (request.form.get('remis_par') or '').strip() and cur == 'brouillon':
+        new_status = 'remise'
+    if (request.form.get('recu_par') or '').strip() and cur in ('brouillon', 'remise'):
+        new_status = 'recu'
+    if new_status != cur:
+        conn.execute("UPDATE fiche_materiel SET status=? WHERE id=?", (new_status, fid))
+    _fm_log(conn, fid, 'Modification', "%d ligne(s) · statut : %s" % (nb, _FM_STATUTS.get(new_status, new_status)))
+    conn.commit(); conn.close()
+    flash("Fiche enregistrée", "success")
+    return redirect('/fiches-materiel/' + str(fid))
+
+@app.route('/fiches-materiel/<int:fid>/sign', methods=['POST'])
+@login_required
+def fm_sign(fid):
+    role = request.form.get('role', '')  # coord | mg | tech
+    col = {'coord': 'sig_coord', 'mg': 'sig_mg', 'tech': 'sig_tech'}.get(role)
+    if not col:
+        flash("Signature inconnue", "error"); return redirect('/fiches-materiel/' + str(fid))
+    conn = _gdb(); _ensure_fiche_materiel(conn)
+    name = _fm_user_name(); now = datetime.now().strftime('%d/%m/%Y à %H:%M')
+    conn.execute("UPDATE fiche_materiel SET %s=?, %s=? WHERE id=?" % (col, col + '_at'), (name, now, fid))
+    _fm_log(conn, fid, 'Signature', "%s — %s" % ({'coord': 'Coordination', 'mg': 'Moyens généraux', 'tech': 'Technicien'}[role], name))
+    conn.commit(); conn.close()
+    flash("Signature enregistrée", "success")
+    return redirect('/fiches-materiel/' + str(fid))
+
+@app.route('/fiches-materiel/<int:fid>/cloturer', methods=['POST'])
+@login_required
+def fm_cloturer(fid):
+    conn = _gdb(); _ensure_fiche_materiel(conn)
+    conn.execute("UPDATE fiche_materiel SET status='cloture', cloture_at=?, cloture_by=? WHERE id=?",
+                 (datetime.now().strftime('%d/%m/%Y à %H:%M'), _fm_user_name(), fid))
+    _fm_log(conn, fid, 'Clôture', "Fiche verrouillée")
+    conn.commit(); conn.close()
+    flash("Fiche clôturée (verrouillée)", "success")
+    return redirect('/fiches-materiel/' + str(fid))
+
+@app.route('/fiches-materiel/<int:fid>/rouvrir', methods=['POST'])
+@login_required
+def fm_rouvrir(fid):
+    conn = _gdb(); _ensure_fiche_materiel(conn)
+    conn.execute("UPDATE fiche_materiel SET status='recu', cloture_at=NULL, cloture_by=NULL WHERE id=?", (fid,))
+    _fm_log(conn, fid, 'Réouverture', "Fiche rouverte pour modification")
+    conn.commit(); conn.close()
+    flash("Fiche rouverte", "success")
+    return redirect('/fiches-materiel/' + str(fid))
+
+@app.route('/fiches-materiel/<int:fid>/delete', methods=['POST'])
+@login_required
+def fm_delete(fid):
+    conn = _gdb(); _ensure_fiche_materiel(conn)
+    conn.execute("DELETE FROM fiche_materiel_lignes WHERE fiche_id=?", (fid,))
+    conn.execute("DELETE FROM fiche_materiel WHERE id=?", (fid,))
+    conn.commit(); conn.close()
+    flash("Fiche supprimée", "success")
+    return redirect('/fiches-materiel')
+
+@app.route('/fiches-materiel/<int:fid>/pdf')
+@login_required
+def fm_pdf(fid):
+    conn = _gdb(); _ensure_fiche_materiel(conn)
+    fiche, lignes, hist = _fm_load(conn, fid)
+    conn.close()
+    if not fiche:
+        flash("Introuvable", "error"); return redirect('/fiches-materiel')
+    p = get_doc_params()
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    import io as _io
+    GREEN = colors.HexColor('#2f6b3d'); NAVY = colors.HexColor('#1a3a5c'); ORANGE = colors.HexColor('#E8862A')
+    RED = colors.HexColor('#c53030')
+    out = _io.BytesIO()
+    doc = SimpleDocTemplate(out, pagesize=A4, leftMargin=14*mm, rightMargin=14*mm, topMargin=12*mm, bottomMargin=12*mm)
+    ss = getSampleStyleSheet()
+    nrm = ParagraphStyle('n', parent=ss['Normal'], fontSize=8.5)
+    sm = ParagraphStyle('s', parent=ss['Normal'], fontSize=7.5, textColor=colors.HexColor('#666'))
+    story = []
+    # En-tête
+    head = Table([[Paragraph('<b><font size=12 color="#2f6b3d">%s</font></b><br/><font size=7 color="#888">Solutions IT · Sécurité · CCTV · Réseaux · Électricité</font>' % (p.get('company_name', 'RAMYA TECHNOLOGIE & INNOVATION')).replace('&', '&amp;'), nrm),
+                   Paragraph('<para align="right"><b><font size=13 color="#1a3a5c">FICHE MATÉRIEL</font></b><br/><font size=8 color="#E8862A">N° %s</font></para>' % fiche.get('reference', ''), nrm)]], colWidths=[110*mm, 72*mm])
+    head.setStyle(TableStyle([('LINEBELOW', (0,0), (-1,-1), 1.4, GREEN), ('BOTTOMPADDING', (0,0), (-1,-1), 5)]))
+    story.append(head); story.append(Spacer(1, 6))
+    def block(title, rows):
+        data = [[Paragraph('<b><font color="#2f6b3d" size=8>%s</font></b>' % title, nrm), '', '', '']]
+        for r in rows:
+            data.append([Paragraph(r[0], sm), Paragraph('<b>%s</b>' % (r[1] or '—'), nrm),
+                         Paragraph(r[2], sm) if len(r) > 2 else '', Paragraph('<b>%s</b>' % (r[3] or '—'), nrm) if len(r) > 3 else ''])
+        t = Table(data, colWidths=[30*mm, 61*mm, 30*mm, 61*mm])
+        t.setStyle(TableStyle([('SPAN', (0,0), (-1,0)), ('BACKGROUND', (0,0), (-1,0), colors.HexColor('#eef5ef')),
+                               ('GRID', (0,1), (-1,-1), 0.4, colors.HexColor('#dfe6e2')),
+                               ('TOPPADDING', (0,0), (-1,-1), 3), ('BOTTOMPADDING', (0,0), (-1,-1), 3)]))
+        return t
+    story.append(block('PROJET & INSTALLATION', [
+        ('Projet', fiche.get('project_title'), 'Devis validé', fiche.get('devis_reference')),
+        ('Client', fiche.get('client_name'), 'Site / lieu', fiche.get('site')),
+        ('Date installation', fiche.get('date_installation'), 'Coordinateur', fiche.get('coordinateur'))]))
+    story.append(Spacer(1, 4))
+    story.append(block('REMISE DU MATÉRIEL', [
+        ('Remis par (MG)', fiche.get('remis_par'), 'Date / heure', fiche.get('remise_datetime')),
+        ('Reçu par (technicien)', fiche.get('recu_par'), 'N° téléphone', fiche.get('recu_tel'))]))
+    story.append(Spacer(1, 6))
+    # Lignes
+    tbl = [[Paragraph('<b>#</b>', sm), Paragraph('<b>Désignation</b>', sm), Paragraph('<b>Réf</b>', sm),
+            Paragraph('<b>Qté nécess.</b>', sm), Paragraph('<b>Qté remise</b>', sm), Paragraph('<b>Manquant</b>', sm), Paragraph('<b>Observation</b>', sm)]]
+    for idx, l in enumerate(lignes, 1):
+        qm = _fm_num(l.get('qte_manquante'))
+        tbl.append([Paragraph(str(idx), sm), Paragraph(l.get('designation') or '', sm), Paragraph(l.get('reference') or '', sm),
+                    Paragraph('%g' % _fm_num(l.get('qte_necessaire')), nrm), Paragraph('%g' % _fm_num(l.get('qte_remise')), nrm),
+                    Paragraph(('<font color="#c53030"><b>%g</b></font>' % qm) if qm else '0', nrm), Paragraph(l.get('observation') or '', sm)])
+    tbl.append([Paragraph('', sm), Paragraph('<b>TOTAL MANQUANTS</b>', nrm), '', '', '',
+                Paragraph('<font color="#c53030"><b>%g</b></font>' % _fm_num(fiche.get('total_manquants')), nrm), ''])
+    tt = Table(tbl, colWidths=[8*mm, 58*mm, 24*mm, 20*mm, 20*mm, 20*mm, 32*mm])
+    n = len(tbl)
+    tt.setStyle(TableStyle([('GRID', (0,0), (-1,-1), 0.5, colors.HexColor('#c7d0cb')),
+                            ('BACKGROUND', (0,0), (-1,0), NAVY), ('TEXTCOLOR', (0,0), (-1,0), colors.white),
+                            ('BACKGROUND', (0,n-1), (-1,n-1), colors.HexColor('#eef5ef')),
+                            ('ALIGN', (3,0), (5,-1), 'RIGHT'), ('ALIGN', (0,0), (0,-1), 'CENTER'),
+                            ('TOPPADDING', (0,0), (-1,-1), 3), ('BOTTOMPADDING', (0,0), (-1,-1), 3)]))
+    story.append(tt); story.append(Spacer(1, 6))
+    story.append(block('INTERVENANTS & CLÔTURE', [
+        ('Techniciens / intervenants', fiche.get('techniciens')),
+        ('Matériel utilisé / retourné', fiche.get('materiel_utilise'))]))
+    story.append(Spacer(1, 10))
+    # Signatures
+    def sigcell(title, name, at):
+        return Paragraph('<para align="center"><font size=7 color="#888">%s</font><br/><br/><br/><b>%s</b><br/><font size=7 color="#888">%s</font></para>' %
+                         (title, name or '', at or ''), nrm)
+    sig = Table([[sigcell('Coordination', fiche.get('sig_coord'), fiche.get('sig_coord_at')),
+                  sigcell('Moyens généraux (remettant)', fiche.get('sig_mg'), fiche.get('sig_mg_at')),
+                  sigcell('Technicien (recevant)', fiche.get('sig_tech'), fiche.get('sig_tech_at'))]],
+                colWidths=[60*mm, 61*mm, 61*mm])
+    sig.setStyle(TableStyle([('BOX', (0,0), (-1,-1), 0.5, colors.HexColor('#9aa6ad')), ('INNERGRID', (0,0), (-1,-1), 0.5, colors.HexColor('#9aa6ad')),
+                             ('TOPPADDING', (0,0), (-1,-1), 8), ('BOTTOMPADDING', (0,0), (-1,-1), 8)]))
+    story.append(sig)
+    if fiche.get('status') == 'cloture':
+        story.append(Spacer(1, 6))
+        story.append(Paragraph('<font size=8 color="#2f6b3d"><b>Fiche clôturée</b> le %s par %s — document de preuve.</font>' % (fiche.get('cloture_at', ''), fiche.get('cloture_by', '')), nrm))
+    doc.build(story); out.seek(0)
+    return send_file(out, as_attachment=True, download_name="Fiche_Materiel_%s.pdf" % (fiche.get('reference', '')), mimetype='application/pdf')

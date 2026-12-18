@@ -1,0 +1,171 @@
+{% extends "base.html" %}{% block title %}WannyGest - Fiches Matériel{% endblock %}{% block content %}
+
+{% if mode == 'list' %}
+<div class="page-header"><h1>📦 Fiches Matériel — sortie &amp; suivi d'installation</h1>
+    <a href="/fiches-materiel/new" class="btn btn-primary btn-sm">+ Nouvelle fiche</a>
+</div>
+<div style="font-size:12px;color:#888;margin-bottom:12px">Fiche générée depuis un projet, pré-remplie du devis validé. Suit le matériel de la sortie magasin jusqu'à la clôture sur le site (preuve). Modifiable à tout moment tant qu'elle n'est pas clôturée.</div>
+<div class="card"><div class="card-body" style="padding:0">
+{% if fiches %}
+<div class="table-wrap"><table>
+<thead><tr><th>Réf</th><th>Projet</th><th>Client</th><th>Date install.</th><th style="text-align:center">Manquants</th><th>Statut</th><th>Actions</th></tr></thead>
+<tbody>{% for f in fiches %}<tr>
+<td><strong>{{ f.reference }}</strong></td>
+<td style="font-size:12px">{{ f.project_title or '—' }}</td>
+<td style="font-size:12px">{{ f.client_name or '—' }}</td>
+<td style="font-size:12px">{{ f.date_installation or '—' }}</td>
+<td style="text-align:center">{% if f.manquants and f.manquants > 0 %}<span style="background:#fde8e8;color:#c53030;padding:2px 8px;border-radius:10px;font-weight:700;font-size:11px">{{ f.manquants|int }}</span>{% else %}<span style="color:#2e7d32">✓</span>{% endif %}</td>
+<td>{% set st=f.status or 'brouillon' %}<span style="padding:2px 8px;border-radius:10px;font-size:10px;font-weight:600;
+ {% if st=='cloture' %}background:#e8f5e9;color:#2e7d32{% elif st=='recu' %}background:#e3f2fd;color:#1565c0{% elif st=='remise' %}background:#fff3e0;color:#e8672a{% else %}background:#f5f5f5;color:#888{% endif %}">{{ statuts.get(st, st) }}</span></td>
+<td style="white-space:nowrap">
+    <a href="/fiches-materiel/{{ f.id }}" class="btn btn-sm btn-outline" style="font-size:10px">✏️ Ouvrir</a>
+    <a href="/fiches-materiel/{{ f.id }}/pdf" class="btn btn-sm" style="background:#e8f5e9;color:#2e7d32;font-size:10px">⬇️ PDF</a>
+    <form method="post" action="/fiches-materiel/{{ f.id }}/delete" style="display:inline" onsubmit="return confirm('Supprimer cette fiche ?')"><button class="btn btn-sm" style="background:#fde8e8;color:#c53030;font-size:10px">🗑️</button></form>
+</td></tr>{% endfor %}</tbody></table></div>
+{% else %}<p style="text-align:center;color:#999;padding:30px">Aucune fiche. Cliquez sur « + Nouvelle fiche ».</p>{% endif %}
+</div></div>
+
+{% elif mode == 'new' %}
+<div class="page-header"><h1>📦 Nouvelle fiche matériel</h1><a href="/fiches-materiel" class="btn btn-outline btn-sm">← Retour</a></div>
+<div class="card"><div class="card-body">
+<p style="font-size:12px;color:#888">Choisissez le projet. La fiche sera <b>pré-remplie</b> avec le matériel du <b>devis validé</b> du projet.</p>
+<form method="post" action="/fiches-materiel/new">
+    <div class="form-group"><label>Projet</label>
+      <select name="project_id" required class="auto-search" style="width:100%;padding:9px;border:1.5px solid #ddd;border-radius:7px">
+        <option value="">— Choisir un projet —</option>
+        {% for pr in projets %}<option value="{{ pr.id }}">{{ pr.reference }} — {{ pr.title or '' }} · {{ pr.client_name or '' }}{% if pr.devis_reference %} · Devis {{ pr.devis_reference }}{% endif %}</option>{% endfor %}
+      </select>
+    </div>
+    <button type="submit" class="btn btn-primary">Créer la fiche</button>
+</form>
+</div></div>
+
+{% else %}
+{% set locked = (fiche.status == 'cloture') %}
+<div class="page-header"><h1>📦 {{ fiche.reference }}</h1><a href="/fiches-materiel" class="btn btn-outline btn-sm">← Retour</a></div>
+
+<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
+  {% set st=fiche.status or 'brouillon' %}
+  <span style="padding:3px 10px;border-radius:10px;font-size:11px;font-weight:700;
+   {% if st=='cloture' %}background:#e8f5e9;color:#2e7d32{% elif st=='recu' %}background:#e3f2fd;color:#1565c0{% elif st=='remise' %}background:#fff3e0;color:#e8672a{% else %}background:#f5f5f5;color:#888{% endif %}">{{ statuts.get(st, st) }}</span>
+  <a href="/fiches-materiel/{{ fiche.id }}/pdf" class="btn btn-sm" style="background:#2e7d32;color:#fff">⬇️ Télécharger le PDF</a>
+  {% if locked %}
+    <form method="post" action="/fiches-materiel/{{ fiche.id }}/rouvrir" style="display:inline"><button class="btn btn-sm" style="background:#e8672a;color:#fff">🔓 Rouvrir pour modifier</button></form>
+    <span style="font-size:11px;color:#2e7d32">🔒 Clôturée le {{ fiche.cloture_at }} par {{ fiche.cloture_by }}</span>
+  {% else %}
+    <form method="post" action="/fiches-materiel/{{ fiche.id }}/cloturer" style="display:inline" onsubmit="return confirm('Clôturer et verrouiller la fiche ?')"><button class="btn btn-sm" style="background:#1a3a5c;color:#fff">🔒 Clôturer</button></form>
+  {% endif %}
+</div>
+
+<form method="post" action="/fiches-materiel/{{ fiche.id }}/save" id="fmForm">
+<fieldset {% if locked %}disabled{% endif %} style="border:0;padding:0;margin:0">
+
+<div class="card" style="margin-bottom:12px"><div class="card-header" style="font-weight:700">🏗️ Projet &amp; installation</div><div class="card-body"><div class="form-row" style="flex-wrap:wrap">
+    <div class="form-group" style="flex:2;min-width:220px"><label>Projet</label><input value="{{ fiche.project_title or '' }}" disabled></div>
+    <div class="form-group"><label>Devis validé</label><input value="{{ fiche.devis_reference or '' }}" disabled></div>
+    <div class="form-group"><label>Client</label><input value="{{ fiche.client_name or '' }}" disabled></div>
+    <div class="form-group" style="flex:2;min-width:200px"><label>Site / lieu</label><input name="site" value="{{ fiche.site or '' }}"></div>
+    <div class="form-group"><label>Date installation</label><input type="date" name="date_installation" value="{{ fiche.date_installation or '' }}"></div>
+    <div class="form-group"><label>Coordinateur</label><input name="coordinateur" value="{{ fiche.coordinateur or '' }}"></div>
+</div></div></div>
+
+<div class="card" style="margin-bottom:12px"><div class="card-header" style="font-weight:700">📤 Remise du matériel</div><div class="card-body"><div class="form-row" style="flex-wrap:wrap">
+    <div class="form-group"><label>Remis par (Moyens généraux)</label><input name="remis_par" value="{{ fiche.remis_par or '' }}"></div>
+    <div class="form-group"><label>Date / heure de remise</label><input name="remise_datetime" value="{{ fiche.remise_datetime or '' }}" placeholder="18/12/2026 à 09:30"></div>
+    <div class="form-group"><label>Reçu par (technicien)</label><input name="recu_par" value="{{ fiche.recu_par or '' }}"></div>
+    <div class="form-group"><label>N° téléphone technicien</label><input name="recu_tel" value="{{ fiche.recu_tel or '' }}"></div>
+</div></div></div>
+
+<div class="card" style="margin-bottom:12px"><div class="card-header" style="font-weight:700;display:flex;justify-content:space-between;align-items:center">
+  <span>📋 Matériel</span>
+  {% if not locked %}<button type="button" class="btn btn-sm btn-outline" onclick="fmAddLine()">+ Ajouter une ligne</button>{% endif %}
+</div><div class="card-body" style="padding:0">
+<div class="table-wrap"><table id="fmLines">
+<thead><tr><th style="width:30px">#</th><th>Désignation</th><th style="width:110px">Réf</th><th style="width:90px">Qté nécess.</th><th style="width:90px">Qté remise</th><th style="width:90px">Manquant</th><th>Observation</th><th style="width:30px"></th></tr></thead>
+<tbody>
+{% for l in lignes %}
+<tr class="fml">
+  <td class="idx"></td>
+  <td><input name="l_designation_{{ loop.index0 }}" value="{{ l.designation }}" style="width:100%"></td>
+  <td><input name="l_reference_{{ loop.index0 }}" value="{{ l.reference or '' }}" style="width:100%"></td>
+  <td><input type="number" step="any" name="l_necessaire_{{ loop.index0 }}" value="{{ l.qte_necessaire|int if l.qte_necessaire == l.qte_necessaire|int else l.qte_necessaire }}" class="qn" oninput="fmCalc(this)" style="width:100%;text-align:right"></td>
+  <td><input type="number" step="any" name="l_remise_{{ loop.index0 }}" value="{{ l.qte_remise|int if l.qte_remise == l.qte_remise|int else l.qte_remise }}" class="qr" oninput="fmCalc(this)" style="width:100%;text-align:right"></td>
+  <td class="qm" style="text-align:right;font-weight:700"></td>
+  <td><input name="l_observation_{{ loop.index0 }}" value="{{ l.observation or '' }}" style="width:100%"></td>
+  <td>{% if not locked %}<button type="button" onclick="this.closest('tr').remove();fmReindex()" style="border:0;background:none;cursor:pointer;color:#c53030">🗑️</button>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+<tfoot><tr style="background:#eef5ef;font-weight:700"><td colspan="5" style="text-align:right;padding:6px">TOTAL MANQUANTS</td><td class="qm" id="fmTotalManq" style="text-align:right;color:#c53030">0</td><td colspan="2"></td></tr></tfoot>
+</table></div>
+</div></div>
+
+<div class="card" style="margin-bottom:12px"><div class="card-header" style="font-weight:700">🧰 Intervenants &amp; clôture de chantier</div><div class="card-body">
+    <div class="form-group"><label>Techniciens / intervenants sur le site</label><input name="techniciens" value="{{ fiche.techniciens or '' }}" placeholder="Noms séparés par des virgules"></div>
+    <div class="form-group"><label>Matériel réellement utilisé / retourné</label><textarea name="materiel_utilise" rows="2" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:7px">{{ fiche.materiel_utilise or '' }}</textarea></div>
+    <div class="form-group"><label>Notes</label><textarea name="notes" rows="2" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:7px">{{ fiche.notes or '' }}</textarea></div>
+</div></div>
+
+{% if not locked %}<button type="submit" class="btn btn-primary">💾 Enregistrer</button>{% endif %}
+</fieldset>
+</form>
+
+<div class="card" style="margin-top:12px"><div class="card-header" style="font-weight:700">✍️ Signatures</div><div class="card-body"><div class="form-row" style="flex-wrap:wrap;gap:14px">
+  {% for role,lab,nm,at in [('coord','Coordination',fiche.sig_coord,fiche.sig_coord_at),('mg','Moyens généraux (remettant)',fiche.sig_mg,fiche.sig_mg_at),('tech','Technicien (recevant)',fiche.sig_tech,fiche.sig_tech_at)] %}
+  <div style="flex:1;min-width:200px;border:1px dashed #bbb;border-radius:8px;padding:10px;text-align:center">
+    <div style="font-size:11px;color:#888;margin-bottom:6px">{{ lab }}</div>
+    {% if nm %}<div style="font-weight:700;color:#2e7d32">✓ {{ nm }}</div><div style="font-size:10px;color:#888">{{ at }}</div>
+    {% else %}<form method="post" action="/fiches-materiel/{{ fiche.id }}/sign"><input type="hidden" name="role" value="{{ role }}"><button class="btn btn-sm" style="background:#1a7a6d;color:#fff">Signer</button></form>{% endif %}
+  </div>
+  {% endfor %}
+</div></div></div>
+
+{% if hist %}
+<details class="card" style="margin-top:12px"><summary class="card-header" style="font-weight:700;cursor:pointer">🕓 Journal des modifications ({{ hist|length }})</summary><div class="card-body" style="padding:0">
+<div class="table-wrap"><table><thead><tr><th>Date</th><th>Utilisateur</th><th>Action</th><th>Détail</th></tr></thead>
+<tbody>{% for h in hist %}<tr><td style="font-size:11px;white-space:nowrap">{{ h.created_at[:16]|replace('T',' ') }}</td><td style="font-size:11px">{{ h.user_name }}</td><td style="font-size:11px"><b>{{ h.action }}</b></td><td style="font-size:11px;color:#666">{{ h.detail }}</td></tr>{% endfor %}</tbody></table></div>
+</div></details>
+{% endif %}
+
+<script>
+function fmCalc(el){
+  var tr = el.closest('tr');
+  var qn = parseFloat(tr.querySelector('.qn').value)||0;
+  var qr = parseFloat(tr.querySelector('.qr').value)||0;
+  var qm = qn - qr; if(qm<0) qm=0;
+  var cell = tr.querySelector('.qm');
+  cell.textContent = qm; cell.style.color = qm>0 ? '#c53030' : '#2e7d32';
+  fmTotal();
+}
+function fmTotal(){
+  var t=0; document.querySelectorAll('#fmLines tbody tr .qm').forEach(function(c){t+=parseFloat(c.textContent)||0;});
+  var tot=document.getElementById('fmTotalManq'); if(tot) tot.textContent=t;
+}
+function fmReindex(){
+  var i=0;
+  document.querySelectorAll('#fmLines tbody tr.fml').forEach(function(tr){
+    tr.querySelector('.idx').textContent=i+1;
+    tr.querySelectorAll('input').forEach(function(inp){
+      inp.name = inp.name.replace(/_\d+$/, '_'+i);
+    });
+    i++;
+  });
+}
+function fmAddLine(){
+  var tb=document.querySelector('#fmLines tbody');
+  var tr=document.createElement('tr'); tr.className='fml';
+  tr.innerHTML='<td class="idx"></td>'+
+   '<td><input name="l_designation_x" style="width:100%"></td>'+
+   '<td><input name="l_reference_x" style="width:100%"></td>'+
+   '<td><input type="number" step="any" name="l_necessaire_x" class="qn" oninput="fmCalc(this)" style="width:100%;text-align:right"></td>'+
+   '<td><input type="number" step="any" name="l_remise_x" class="qr" oninput="fmCalc(this)" style="width:100%;text-align:right"></td>'+
+   '<td class="qm" style="text-align:right;font-weight:700">0</td>'+
+   '<td><input name="l_observation_x" style="width:100%"></td>'+
+   '<td><button type="button" onclick="this.closest(\'tr\').remove();fmReindex()" style="border:0;background:none;cursor:pointer;color:#c53030">🗑️</button></td>';
+  tb.appendChild(tr); fmReindex();
+}
+document.querySelectorAll('#fmLines tbody tr .qn').forEach(function(el){fmCalc(el);});
+fmReindex();
+</script>
+{% endif %}
+{% endblock %}
