@@ -12167,21 +12167,33 @@ def visite_convert_to_devis(vid):
     if request.method == 'POST':
         # Réutiliser la logique de /devis/new avec doc_type=proforma
         from models import create_devis
+        # v258 : collecter TOUTES les lignes soumises même si les index ne sont pas continus
+        # (suppression d'une ligne au milieu → trou → lignes perdues avec l'ancienne boucle).
+        def _vc_num(v):
+            try: return float(str(v).replace('\xa0','').replace(' ','').replace(',','.') or 0)
+            except: return 0.0
+        import re as _re_vc
+        _idxs = set()
+        for _k in request.form.keys():
+            _m = _re_vc.match(r'item_(\d+)_(?:designation|detail|qty|prix|remise|solution)$', _k)
+            if _m: _idxs.add(int(_m.group(1)))
         items = []
-        i = 1
-        while request.form.get(f'item_{i}_designation'):
-            try: _sol = int(request.form.get(f'item_{i}_solution', 1) or 1)
+        for _i in sorted(_idxs):
+            try: _sol = int(request.form.get(f'item_{_i}_solution', 1) or 1)
             except Exception: _sol = 1
+            _des = (request.form.get(f'item_{_i}_designation', '') or '').strip()
+            _det = (request.form.get(f'item_{_i}_detail', '') or '').strip()
+            _q = int(round(_vc_num(request.form.get(f'item_{_i}_qty', 1)))) or 1
+            _p = _vc_num(request.form.get(f'item_{_i}_prix', 0))
+            _r = _vc_num(request.form.get(f'item_{_i}_remise', 0))
+            if not _des and not _det and _p == 0 and _r == 0:
+                continue
             items.append({
-                'num': i,
-                'designation': request.form.get(f'item_{i}_designation', ''),
-                'detail': request.form.get(f'item_{i}_detail', ''),
-                'qty': int(request.form.get(f'item_{i}_qty', 1) or 1),
-                'prix': float(request.form.get(f'item_{i}_prix', 0) or 0),
-                'remise': float(request.form.get(f'item_{i}_remise', 0) or 0),
+                'num': len(items) + 1,
+                'designation': _des, 'detail': _det,
+                'qty': _q, 'prix': _p, 'remise': _r,
                 'solution': _sol if _sol >= 1 else 1,
             })
-            i += 1
 
         main_oeuvre = float(request.form.get('main_oeuvre', 0) or 0)
         petites_fourn = float(request.form.get('petites_fournitures', 0) or 0)
@@ -12574,19 +12586,26 @@ def devis_new():
         def _int(v, default=1):
             try: return int(round(_num(v, default)))
             except: return default
+        # v258 : collecter TOUTES les lignes soumises, même index non continus (voir /devis/edit)
+        import re as _re_li
+        _idxs = set()
+        for _k in request.form.keys():
+            _m = _re_li.match(r'item_(\d+)_(?:designation|detail|qty|prix|remise)$', _k)
+            if _m: _idxs.add(int(_m.group(1)))
         items = []
-        i = 1
-        while request.form.get(f'item_{i}_designation'):
+        for _i in sorted(_idxs):
+            _des = (request.form.get(f'item_{_i}_designation', '') or '').strip()
+            _det = (request.form.get(f'item_{_i}_detail', '') or '').strip()
+            _q = _int(request.form.get(f'item_{_i}_qty', 1), 1)
+            _p = _num(request.form.get(f'item_{_i}_prix', 0), 0)
+            _r = _num(request.form.get(f'item_{_i}_remise', 0), 0)
+            if not _des and not _det and _p == 0 and _r == 0:
+                continue
             items.append({
-                'num': i,
-                'designation': request.form.get(f'item_{i}_designation', ''),
-                'detail': request.form.get(f'item_{i}_detail', ''),
-                'qty': _int(request.form.get(f'item_{i}_qty', 1), 1),
-                'prix': _num(request.form.get(f'item_{i}_prix', 0), 0),
-                'remise': _num(request.form.get(f'item_{i}_remise', 0), 0),
+                'num': len(items) + 1, 'designation': _des, 'detail': _det,
+                'qty': _q if _q else 1, 'prix': _p, 'remise': _r,
             })
-            i += 1
-        
+
         total_ht = sum(it['qty'] * it['prix'] - it['remise'] for it in items)
         main_oeuvre = _num(request.form.get('main_oeuvre', 0), 0)
         petites_fourn = _num(request.form.get('petites_fournitures', 0), 0)
@@ -12863,17 +12882,29 @@ def devis_edit(did):
         def _int(v, default=1):
             try: return int(round(_num(v, default)))
             except: return default
+        # v258 : collecter TOUTES les lignes soumises, même si les index ne sont pas
+        # continus. La suppression d'une ligne au milieu (bouton ×) laissait des trous
+        # (item_1, item_3, item_4…) et l'ancienne boucle `while item_{i}` s'arrêtait au
+        # premier trou → les lignes suivantes étaient PERDUES et le total faussé.
+        import re as _re_li
+        _idxs = set()
+        for _k in request.form.keys():
+            _m = _re_li.match(r'item_(\d+)_(?:designation|detail|qty|prix|remise)$', _k)
+            if _m: _idxs.add(int(_m.group(1)))
         items = []
-        i = 1
-        while request.form.get(f'item_{i}_designation'):
+        for _i in sorted(_idxs):
+            _des = (request.form.get(f'item_{_i}_designation', '') or '').strip()
+            _det = (request.form.get(f'item_{_i}_detail', '') or '').strip()
+            _q = _int(request.form.get(f'item_{_i}_qty', 1), 1)
+            _p = _num(request.form.get(f'item_{_i}_prix', 0), 0)
+            _r = _num(request.form.get(f'item_{_i}_remise', 0), 0)
+            # ignorer uniquement une ligne totalement vide (aucune donnée saisie)
+            if not _des and not _det and _p == 0 and _r == 0:
+                continue
             items.append({
-                'num': i, 'designation': request.form.get(f'item_{i}_designation', ''),
-                'detail': request.form.get(f'item_{i}_detail', ''),
-                'qty': _int(request.form.get(f'item_{i}_qty', 1), 1),
-                'prix': _num(request.form.get(f'item_{i}_prix', 0), 0),
-                'remise': _num(request.form.get(f'item_{i}_remise', 0), 0),
+                'num': len(items) + 1, 'designation': _des, 'detail': _det,
+                'qty': _q if _q else 1, 'prix': _p, 'remise': _r,
             })
-            i += 1
         total_ht = sum(it['qty'] * it['prix'] - it['remise'] for it in items)
         main_oeuvre = _num(request.form.get('main_oeuvre', 0), 0)
         petites_fourn = _num(request.form.get('petites_fournitures', 0), 0)
@@ -22675,23 +22706,34 @@ def prospect_proforma_new(pid):
     
     if request.method == 'POST':
         # Parser les items dynamiques
+        # v258 : collecter TOUTES les lignes soumises même si les index ne sont pas
+        # continus (la suppression d'une ligne au milieu laissait un trou et l'ancienne
+        # boucle s'arrêtait dessus → lignes perdues / montant faussé).
+        def _pf_num(v):
+            try: return float(str(v).replace('\xa0','').replace(' ','').replace(',','.') or 0)
+            except: return 0.0
+        import re as _re_pf
+        _idxs = set()
+        for _k in request.form.keys():
+            _m = _re_pf.match(r'item_(\d+)_(?:designation|description|qty|prix|remise_pct|taxe)$', _k)
+            if _m: _idxs.add(int(_m.group(1)))
         items = []
-        i = 1
-        while request.form.get(f'item_{i}_designation') or request.form.get(f'item_{i}_qty'):
-            try:
-                qty = float(request.form.get(f'item_{i}_qty', 0) or 0)
-                prix = float(request.form.get(f'item_{i}_prix', 0) or 0)
-                remise_pct = float(request.form.get(f'item_{i}_remise_pct', 0) or 0)
-                taxe = float(request.form.get(f'item_{i}_taxe', 0) or 0)
-                montant_ht = qty * prix * (1 - remise_pct/100)
-                items.append({
-                    'designation': request.form.get(f'item_{i}_designation', '').strip(),
-                    'description': request.form.get(f'item_{i}_description', '').strip(),
-                    'qty': qty, 'prix': prix, 'remise_pct': remise_pct,
-                    'taxe': taxe, 'montant_ht': montant_ht,
-                })
-            except: pass
-            i += 1
+        for _i in sorted(_idxs):
+            desig = (request.form.get(f'item_{_i}_designation', '') or '').strip()
+            descr = (request.form.get(f'item_{_i}_description', '') or '').strip()
+            qty = _pf_num(request.form.get(f'item_{_i}_qty', 0))
+            prix = _pf_num(request.form.get(f'item_{_i}_prix', 0))
+            remise_pct = _pf_num(request.form.get(f'item_{_i}_remise_pct', 0))
+            taxe = _pf_num(request.form.get(f'item_{_i}_taxe', 0))
+            # ignorer uniquement une ligne totalement vide
+            if not desig and not descr and qty == 0 and prix == 0:
+                continue
+            montant_ht = qty * prix * (1 - remise_pct/100)
+            items.append({
+                'designation': desig, 'description': descr,
+                'qty': qty, 'prix': prix, 'remise_pct': remise_pct,
+                'taxe': taxe, 'montant_ht': montant_ht,
+            })
         
         total_ht = sum(it['montant_ht'] for it in items)
         remise_pct_glob = float(request.form.get('remise_pct', 0) or 0)
