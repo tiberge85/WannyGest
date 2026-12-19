@@ -22683,28 +22683,9 @@ def prospect_proforma_new(pid):
         return redirect('/prospects')
     
     conn = _gdb()
-    # Migrations pour enrichir prospect_offers avec les champs proforma
-    for col_def in [
-        "subject TEXT", "linked_to TEXT", "date_emission TEXT",
-        "date_validite TEXT", "assigned_to TEXT", "currency TEXT DEFAULT 'XOF'",
-        "discount_type TEXT", "tags TEXT", "allow_comments INTEGER DEFAULT 1",
-        "client_for TEXT", "client_address TEXT", "client_city TEXT",
-        "client_region TEXT", "client_country TEXT", "client_postal TEXT",
-        "client_email TEXT", "client_phone TEXT",
-        "items_json TEXT", "total_ht REAL DEFAULT 0", "remise_amount REAL DEFAULT 0",
-        "remise_pct REAL DEFAULT 0", "petites_fournitures REAL DEFAULT 0",
-        "main_oeuvre REAL DEFAULT 0",
-        "taxe_amount REAL DEFAULT 0", "total_ttc REAL DEFAULT 0",
-        "ref TEXT", "notes TEXT"
-    ]:
-        try:
-            col_name = col_def.split()[0]
-            conn.execute(f"SELECT {col_name} FROM prospect_offers LIMIT 1")
-        except:
-            try: conn.execute(f"ALTER TABLE prospect_offers ADD COLUMN {col_def}")
-            except: pass
-    conn.commit()
-    
+    # v261 : garantir les colonnes proforma (migration partagée création/édition)
+    _ensure_prospect_offer_cols(conn)
+
     if request.method == 'POST':
         # Parser les items dynamiques
         # v258 : collecter TOUTES les lignes soumises même si les index ne sont pas
@@ -22799,6 +22780,33 @@ def prospect_proforma_new(pid):
         today=datetime.now().strftime('%Y-%m-%d'), offer=None, offer_json=None)
 
 
+def _ensure_prospect_offer_cols(conn):
+    """v261 : garantit les colonnes « proforma » sur prospect_offers.
+    Appelé par la création ET l'édition — évite « no such column: main_oeuvre »
+    quand on édite une proforma sans avoir ouvert le formulaire de création."""
+    for col_def in [
+        "subject TEXT", "linked_to TEXT", "date_emission TEXT",
+        "date_validite TEXT", "assigned_to TEXT", "currency TEXT DEFAULT 'XOF'",
+        "discount_type TEXT", "tags TEXT", "allow_comments INTEGER DEFAULT 1",
+        "client_for TEXT", "client_address TEXT", "client_city TEXT",
+        "client_region TEXT", "client_country TEXT", "client_postal TEXT",
+        "client_email TEXT", "client_phone TEXT",
+        "items_json TEXT", "total_ht REAL DEFAULT 0", "remise_amount REAL DEFAULT 0",
+        "remise_pct REAL DEFAULT 0", "petites_fournitures REAL DEFAULT 0",
+        "main_oeuvre REAL DEFAULT 0",
+        "taxe_amount REAL DEFAULT 0", "total_ttc REAL DEFAULT 0",
+        "ref TEXT", "notes TEXT", "devis_id INTEGER"
+    ]:
+        try:
+            col_name = col_def.split()[0]
+            conn.execute(f"SELECT {col_name} FROM prospect_offers LIMIT 1")
+        except Exception:
+            try: conn.execute(f"ALTER TABLE prospect_offers ADD COLUMN {col_def}")
+            except Exception: pass
+    try: conn.commit()
+    except Exception: pass
+
+
 def _pf_catalogue(conn):
     """v260 : catalogue d'articles (réutilisé par la création ET l'édition de proforma prospect)."""
     catalogue = []
@@ -22866,6 +22874,7 @@ def _pf_parse_compute(form):
 def prospect_proforma_edit(pid, oid):
     """v260 : Édition d'une proforma complète existante (liée à un prospect)."""
     conn = _gdb()
+    _ensure_prospect_offer_cols(conn)  # v261 : garantir les colonnes avant tout UPDATE
     o = conn.execute("SELECT * FROM prospect_offers WHERE id=? AND prospect_id=?", (oid, pid)).fetchone()
     if not o:
         conn.close(); flash("Proforma introuvable", "error")
