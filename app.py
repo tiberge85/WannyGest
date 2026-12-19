@@ -29514,7 +29514,31 @@ def _project_advance(project_id, to_status, comment=''):
     from_status = row['status']
     title = row['title']
     ref = row['reference']
-    
+
+    # v255 : FICHE MATÉRIEL OBLIGATOIRE — double verrou dans le workflow projet.
+    try:
+        _ensure_fiche_materiel(conn)
+    except Exception:
+        pass
+    _FM_EXEC = ('execution_gros_oeuvre', 'execution', 'execution_appareillage')
+    _FM_DELIV = ('livre', 'cloture')
+    # Création automatique de la fiche (brouillon, pré-remplie du devis) dès la préparation/planification
+    if to_status in ('demarre', 'preparation', 'planifie'):
+        try: _fm_autocreate(conn, project_id)
+        except Exception as _e: print("[v255] fm autocreate err: %s" % _e, flush=True)
+    if to_status in _FM_EXEC or to_status in _FM_DELIV:
+        try:
+            _fmrow = conn.execute("SELECT status FROM fiche_materiel WHERE project_id=? ORDER BY id DESC LIMIT 1", (project_id,)).fetchone()
+        except Exception:
+            _fmrow = None
+        _fmst = _fmrow['status'] if _fmrow else None
+        if to_status in _FM_EXEC and _fmst not in ('remise', 'recu', 'cloture'):
+            conn.close()
+            return False, "⛔ Fiche matériel requise avant de démarrer les travaux : créez la fiche matériel du projet et faites marquer le matériel comme « remis » par les moyens généraux."
+        if to_status in _FM_DELIV and _fmst != 'cloture':
+            conn.close()
+            return False, "⛔ Fiche matériel non clôturée : clôturez et signez la fiche matériel du projet (preuve du matériel utilisé) avant de livrer/clôturer."
+
     # Mise à jour
     extra_sql = ""
     extra_params = []
@@ -29639,6 +29663,14 @@ def get_project_by_id_full(pid):
         coord = conn.execute("SELECT id, full_name, username, email FROM users WHERE id=?",
             (p['coordinator_id'],)).fetchone()
         if coord: p['coordinator'] = dict(coord)
+    # v255 : état de la fiche matériel (indicateur + verrou)
+    p['fiche_materiel'] = None
+    try:
+        _ensure_fiche_materiel(conn)
+        fr = conn.execute("SELECT id, status, (SELECT COALESCE(SUM(qte_manquante),0) FROM fiche_materiel_lignes WHERE fiche_id=f.id) AS manquants FROM fiche_materiel f WHERE project_id=? ORDER BY id DESC LIMIT 1", (pid,)).fetchone()
+        if fr: p['fiche_materiel'] = dict(fr)
+    except Exception:
+        pass
     conn.close()
     return p
 
@@ -55409,3 +55441,58 @@ def fm_pdf(fid):
         story.append(Paragraph('<font size=8 color="#2f6b3d"><b>Fiche clôturée</b> le %s par %s — document de preuve.</font>' % (fiche.get('cloture_at', ''), fiche.get('cloture_by', '')), nrm))
     doc.build(story); out.seek(0)
     return send_file(out, as_attachment=True, download_name="Fiche_Materiel_%s.pdf" % (fiche.get('reference', '')), mimetype='application/pdf')
+
+
+# ==================== v255 : Fiche matériel OBLIGATOIRE — création auto depuis le workflow projet ====================
+def _fm_autocreate(conn, project_id):
+    """Crée une fiche matériel (brouillon, pré-remplie du devis validé) pour un projet
+    si aucune n'existe encore. Ne commit pas (reste dans la transaction appelante)."""
+    _ensure_fiche_materiel(conn)
+    ex = conn.execute("SELECT id FROM fiche_materiel WHERE project_id=? LIMIT 1", (project_id,)).fetchone()
+    if ex:
+        return ex['id']
+    proj = conn.execute("SELECT * FROM wf_projects WHERE id=?", (project_id,)).fetchone()
+    if not proj:
+        return None
+    proj = dict(proj)
+    ref = 'FSM-' + datetime.now().strftime('%Y%m%d%H%M%S')
+    date_inst = (proj.get('start_date') or proj.get('delivery_date') or '')[:10]
+    coord = ''
+    if proj.get('coordinator_id'):
+        cu = conn.execute("SELECT full_name FROM users WHERE id=?", (proj['coordinator_id'],)).fetchone()
+        coord = (cu['full_name'] if cu else '') or ''
+    cur = conn.execute("""INSERT INTO fiche_materiel
+        (reference, project_id, devis_id, devis_reference, project_title, client_name, site,
+         date_installation, coordinateur, status, created_by, created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,'brouillon',?,?)""",
+        (ref, proj.get('id'), proj.get('devis_id'), proj.get('devis_reference'),
+         proj.get('title') or proj.get('reference') or '', proj.get('client_name') or '',
+         proj.get('description') or '', date_inst, coord, session.get('user_id'), datetime.now().isoformat()))
+    fid = cur.lastrowid
+    nbl = 0
+    if proj.get('devis_id'):
+        dv = conn.execute("SELECT items_json FROM devis WHERE id=?", (proj['devis_id'],)).fetchone()
+        if dv:
+            try:
+                items = json.loads(dv['items_json'] or '[]')
+            except Exception:
+                items = []
+            for i, it in enumerate(items):
+                if not isinstance(it, dict):
+                    continue
+                desig = (it.get('designation') or it.get('name') or '').strip()
+                if not desig:
+                    continue
+                qte = _fm_num(it.get('qty', it.get('quantity', 1)), 1) or 1
+                conn.execute("""INSERT INTO fiche_materiel_lignes
+                    (fiche_id, designation, reference, qte_necessaire, qte_remise, qte_manquante, observation, sort_order)
+                    VALUES (?,?,?,?,0,?,?,?)""",
+                    (fid, desig, _fm_catalog_ref(conn, desig), qte, qte, '', i))
+                nbl += 1
+    try:
+        conn.execute("INSERT INTO fiche_materiel_history (fiche_id, user_id, user_name, action, detail, created_at) VALUES (?,?,?,?,?,?)",
+                     (fid, session.get('user_id'), _fm_user_name(), 'Création automatique',
+                      "Fiche créée automatiquement à l'avancement du projet — %d ligne(s) depuis le devis" % nbl, datetime.now().isoformat()))
+    except Exception:
+        pass
+    return fid

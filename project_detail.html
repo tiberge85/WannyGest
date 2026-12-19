@@ -249,6 +249,29 @@
     </div>
 </div>
 
+{# v255 : indicateur FICHE MATÉRIEL obligatoire #}
+{% set fm = project.fiche_materiel %}
+{% set fmlabels = {'brouillon':'Brouillon','remise':'Matériel remis','recu':'Reçu technicien','cloture':'Clôturée (signée)'} %}
+<div class="card" style="margin-bottom:14px;border-left:4px solid {% if fm and fm.status=='cloture' %}#2e7d32{% elif fm and fm.status in ('remise','recu') %}#e8672a{% else %}#c53030{% endif %}">
+  <div class="card-body" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+    <div style="font-size:22px">📦</div>
+    <div style="flex:1;min-width:200px">
+      <div style="font-weight:700;font-size:13px">Fiche de sortie &amp; suivi du matériel</div>
+      <div style="font-size:12px;color:#555">
+        {% if fm %}
+          État : <b style="color:{% if fm.status=='cloture' %}#2e7d32{% elif fm.status in ('remise','recu') %}#e8672a{% else %}#c53030{% endif %}">{{ fmlabels.get(fm.status, fm.status) }}</b>
+          {% if fm.manquants and fm.manquants > 0 %} · <span style="color:#c53030">Manquants : {{ fm.manquants|int }}</span>{% endif %}
+          {% if fm.status != 'cloture' %}<br><span style="color:#c53030">⚠️ Obligatoire : la fiche doit être remplie et clôturée pour livrer/clôturer le projet.</span>{% endif %}
+        {% else %}
+          <span style="color:#c53030">⚠️ Aucune fiche — elle est <b>obligatoire</b> avant de démarrer les travaux et de livrer le projet.</span>
+        {% endif %}
+      </div>
+    </div>
+    {% if fm %}<a href="/fiches-materiel/{{ fm.id }}" class="btn btn-sm" style="background:#1a3a5c;color:#fff">Ouvrir la fiche</a>
+    {% else %}<a href="/fiches-materiel/new" class="btn btn-sm" style="background:#c53030;color:#fff">Créer la fiche</a>{% endif %}
+  </div>
+</div>
+
 <div class="card" style="margin-bottom:14px">
     <div class="card-header"><h3 style="margin:0;font-size:14px">📦 Matériel ({{ project.materials|length }})</h3>
         {% if project.status not in ('cloture',) %}<button class="btn btn-outline btn-sm" onclick="document.getElementById('addMatM').classList.add('active')">+ Ajouter</button>{% endif %}

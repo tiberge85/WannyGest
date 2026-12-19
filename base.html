@@ -434,6 +434,7 @@
                     <a href="/resp-projet" class="{% if page == 'resp_projet' %}active{% endif %}">📊 Tableau de bord</a>
                     {# v88 : Lien Roadmap visible également ici pour les gestionnaires de projet #}
                     <a href="/projects" class="{% if page == 'projects' %}active{% endif %}" style="position:relative">🗺️ Roadmap projets{% if my_projects_action_required and my_projects_action_required > 0 %} <span style="background:#e8672a;color:#fff;padding:1px 7px;border-radius:10px;font-size:9px;font-weight:700;margin-left:4px">{{ my_projects_action_required }}</span>{% endif %}</a>
+                    <a href="/fiches-materiel" class="{% if page == 'fiche_materiel' %}active{% endif %}">📦 Fiches Matériel</a>
                     <a href="/resp-projet/projets" class="{% if page == 'resp_projets' %}active{% endif %}">📁 Projets (anc.)</a>
                     <a href="/kanban" class="{% if page == 'kanban' %}active{% endif %}">📋 Tâches (Kanban)</a>
                     <a href="/resp-projet/planning" class="{% if page == 'resp_planning' %}active{% endif %}">📅 Planning</a>
