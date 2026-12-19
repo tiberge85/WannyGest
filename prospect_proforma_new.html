@@ -25,11 +25,11 @@
 
 <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap">
     <a href="/prospects/view/{{ prospect.id }}?tab=offres" class="btn btn-outline btn-sm">← Retour au prospect</a>
-    <h2 style="margin:0;font-size:16px;color:#1A7A6D">📄 Nouvelle Proforma</h2>
-    <span style="color:#888;font-size:13px">— {{ prospect.contact_name or prospect.company }}</span>
+    <h2 style="margin:0;font-size:16px;color:#1A7A6D">📄 {% if offer %}Modifier la Proforma{% else %}Nouvelle Proforma{% endif %}</h2>
+    <span style="color:#888;font-size:13px">— {{ prospect.contact_name or prospect.company }}{% if offer %} · {{ offer.ref }}{% endif %}</span>
 </div>
 
-<form method="post" action="/prospects/view/{{ prospect.id }}/proforma/new" id="proformaForm">
+<form method="post" action="{% if offer %}/prospects/view/{{ prospect.id }}/proforma/{{ offer.id }}/edit{% else %}/prospects/view/{{ prospect.id }}/proforma/new{% endif %}" id="proformaForm">
 
 <!-- Bloc 1 : Identification -->
 <div class="pf-section">
@@ -217,6 +217,10 @@
             <span>Total HT :</span>
             <strong id="totalHT">0.00 <span id="curr1">XOF</span></strong>
         </div>
+        <div class="totals-row">
+            <span>Main d'œuvre :</span>
+            <input type="number" name="main_oeuvre" id="mainOeuvre" step="0.01" min="0" value="0" onchange="calcTotals()" style="width:120px;padding:3px;border:1px solid #ddd;border-radius:4px;text-align:right">
+        </div>
         <div class="totals-row" style="gap:6px">
             <span>Remise :</span>
             <div style="display:flex;gap:4px;align-items:center;flex:1;justify-content:flex-end">
@@ -258,6 +262,7 @@
 <script>
 var rowCount = 1;
 var CATALOGUE = {{ catalogue|tojson }};
+var EDIT_OFFER = {% if offer_json %}{{ offer_json|tojson }}{% else %}null{% endif %};
 
 function calcLine(i) {
     var row = document.getElementById('row_' + i);
@@ -313,7 +318,8 @@ function calcTotals() {
     var remise_pct = parseFloat(document.getElementById('remisePct').value) || 0;
     var remise_amt = total_ht * remise_pct / 100;
     var pet_fourn = parseFloat(document.getElementById('petitesFournitures').value) || 0;
-    var total_ttc = total_ht - remise_amt + pet_fourn + taxes_total;
+    var main_oeuvre = parseFloat(document.getElementById('mainOeuvre').value) || 0;
+    var total_ttc = total_ht + main_oeuvre - remise_amt + pet_fourn + taxes_total;
     
     document.getElementById('totalHT').firstChild.nodeValue = total_ht.toLocaleString('fr-FR', {minimumFractionDigits:2, maximumFractionDigits:2}) + ' ';
     document.getElementById('remiseAmount').firstChild.nodeValue = '-' + remise_amt.toLocaleString('fr-FR', {minimumFractionDigits:2, maximumFractionDigits:2}) + ' ';
@@ -328,6 +334,49 @@ document.querySelector('select[name="currency"]').addEventListener('change', fun
 });
 
 calcTotals();
+
+// v260 : pré-remplissage du formulaire en mode ÉDITION
+(function(){
+  if(!EDIT_OFFER) return;
+  var o = EDIT_OFFER;
+  function escAttr(s){ return (s==null?'':String(s)).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+  function setV(name, val){ var el = document.querySelector('[name="'+name+'"]'); if(el!=null && val!=null && val!=='') el.value = val; }
+  ['subject','linked_to','date_emission','date_validite','currency','discount_type','status','tags',
+   'client_for','client_address','client_city','client_region','client_country','client_postal',
+   'client_email','client_phone','main_oeuvre','remise_pct','petites_fournitures'].forEach(function(f){ setV(f, o[f]); });
+  setV('allow_comments', String(o.allow_comments));
+  var asel = document.querySelector('select[name="assigned_to"]');
+  if(asel && o.assigned_to){
+    var found=false;
+    for(var k=0;k<asel.options.length;k++){ if(asel.options[k].value===o.assigned_to){found=true;break;} }
+    if(!found){ var op=document.createElement('option'); op.value=o.assigned_to; op.textContent=o.assigned_to; asel.appendChild(op); }
+    asel.value = o.assigned_to;
+  }
+  var nt = document.querySelector('textarea[name="notes"]');
+  if(nt && o.notes) nt.value = o.notes;
+  var items = o.items || [];
+  if(items.length){
+    var tbody = document.getElementById('itemsBody');
+    tbody.innerHTML = '';
+    rowCount = 0;
+    items.forEach(function(it){
+      rowCount++; var i = rowCount;
+      var tr = document.createElement('tr'); tr.id = 'row_'+i;
+      tr.innerHTML =
+        '<td><input type="text" class="art-auto" autocomplete="off" name="item_'+i+'_designation" value="'+escAttr(it.designation)+'" placeholder="Tapez les 1res lettres…"></td>'+
+        '<td><input type="text" name="item_'+i+'_description" value="'+escAttr(it.description||it.detail||'')+'" placeholder="Description"></td>'+
+        '<td><input type="number" class="num-input qty" name="item_'+i+'_qty" step="0.01" min="0" value="'+(it.qty||0)+'" onchange="calcLine('+i+')"></td>'+
+        '<td><input type="number" class="num-input prix" name="item_'+i+'_prix" step="0.01" min="0" value="'+(it.prix||0)+'" onchange="calcLine('+i+')"></td>'+
+        '<td><input type="number" class="num-input remise" name="item_'+i+'_remise_pct" step="0.01" min="0" max="100" value="'+(it.remise_pct||0)+'" onchange="calcLine('+i+')"></td>'+
+        '<td><input type="number" class="num-input taxe" name="item_'+i+'_taxe" step="0.01" min="0" max="100" value="'+(it.taxe||0)+'" onchange="calcLine('+i+')"></td>'+
+        '<td class="num-input row-total" id="ht_'+i+'">0.00</td>'+
+        '<td style="text-align:center"><button type="button" onclick="delRow('+i+')" style="background:#c53030;color:#fff;border:0;padding:3px 8px;border-radius:4px;cursor:pointer">×</button></td>';
+      tbody.appendChild(tr);
+      calcLine(i);
+    });
+  }
+  calcTotals();
+})();
 
 // v257 : Autocomplétion catalogue sur la désignation d'article
 (function(){
