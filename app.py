@@ -22693,6 +22693,7 @@ def prospect_proforma_new(pid):
         "client_email TEXT", "client_phone TEXT",
         "items_json TEXT", "total_ht REAL DEFAULT 0", "remise_amount REAL DEFAULT 0",
         "remise_pct REAL DEFAULT 0", "petites_fournitures REAL DEFAULT 0",
+        "main_oeuvre REAL DEFAULT 0",
         "taxe_amount REAL DEFAULT 0", "total_ttc REAL DEFAULT 0",
         "ref TEXT", "notes TEXT"
     ]:
@@ -22736,11 +22737,13 @@ def prospect_proforma_new(pid):
             })
         
         total_ht = sum(it['montant_ht'] for it in items)
+        # v259 : MAIN D'ŒUVRE ajoutée à la proforma complète (prospect)
+        main_oeuvre = _pf_num(request.form.get('main_oeuvre', 0))
         remise_pct_glob = float(request.form.get('remise_pct', 0) or 0)
         remise_amount = round(total_ht * remise_pct_glob / 100, 0) if remise_pct_glob > 0 else float(request.form.get('remise_amount', 0) or 0)
         petites_fourn = float(request.form.get('petites_fournitures', 0) or 0)
         taxe_amount = sum((it['montant_ht'] - (it['montant_ht'] * remise_pct_glob/100)) * it.get('taxe', 0) / 100 for it in items)
-        total_ttc = total_ht - remise_amount + petites_fourn + taxe_amount
+        total_ttc = total_ht + main_oeuvre - remise_amount + petites_fourn + taxe_amount
         
         ref = f"PROF-{datetime.now().strftime('%Y%m%d%H%M%S')}"
         title = (request.form.get('subject') or '').strip() or f"Proforma {ref}"
@@ -22751,9 +22754,9 @@ def prospect_proforma_new(pid):
                  currency, discount_type, tags, allow_comments,
                  client_for, client_address, client_city, client_region, client_country, client_postal,
                  client_email, client_phone, items_json,
-                 total_ht, remise_amount, remise_pct, petites_fournitures, taxe_amount, total_ttc,
+                 total_ht, remise_amount, remise_pct, petites_fournitures, main_oeuvre, taxe_amount, total_ttc,
                  ref, notes)
-                VALUES (?,?,?,?,?,?,datetime('now'),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                VALUES (?,?,?,?,?,?,datetime('now'),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (pid, title, total_ttc, request.form.get('status','brouillon'),
                  request.form.get('notes',''), session['user_id'],
                  request.form.get('subject',''), request.form.get('linked_to',''),
@@ -22767,7 +22770,7 @@ def prospect_proforma_new(pid):
                  request.form.get('client_country','CI'), request.form.get('client_postal',''),
                  request.form.get('client_email',''), request.form.get('client_phone',''),
                  json.dumps(items),
-                 total_ht, remise_amount, remise_pct_glob, petites_fourn, taxe_amount, total_ttc,
+                 total_ht, remise_amount, remise_pct_glob, petites_fourn, main_oeuvre, taxe_amount, total_ttc,
                  ref, request.form.get('notes','')))
             conn.commit()
             new_oid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
@@ -22787,6 +22790,17 @@ def prospect_proforma_new(pid):
         "SELECT id, full_name, role FROM users WHERE COALESCE(is_active,1)=1 ORDER BY full_name").fetchall()]
 
     # v257 : Catalogue d'articles pour l'autocomplétion de la désignation
+    catalogue = _pf_catalogue(conn)
+    conn.close()
+
+    p_dict = dict(p) if hasattr(p, 'keys') else p
+    return render_template('prospect_proforma_new.html', page='prospects',
+        prospect=p_dict, users_list=users_list, catalogue=catalogue,
+        today=datetime.now().strftime('%Y-%m-%d'), offer=None, offer_json=None)
+
+
+def _pf_catalogue(conn):
+    """v260 : catalogue d'articles (réutilisé par la création ET l'édition de proforma prospect)."""
     catalogue = []
     try:
         for r in conn.execute("""SELECT reference, designation, unite, categorie,
@@ -22808,12 +22822,149 @@ def prospect_proforma_new(pid):
             })
     except Exception:
         catalogue = []
-    conn.close()
+    return catalogue
 
-    p_dict = dict(p) if hasattr(p, 'keys') else p
+
+def _pf_parse_compute(form):
+    """v260 : parse robuste des lignes + calcul des totaux d'une proforma prospect.
+    Utilisé par la création et l'édition pour garantir des calculs identiques."""
+    def _pf_num(v):
+        try: return float(str(v).replace('\xa0','').replace(' ','').replace(',','.') or 0)
+        except: return 0.0
+    import re as _re_pf
+    _idxs = set()
+    for _k in form.keys():
+        _m = _re_pf.match(r'item_(\d+)_(?:designation|description|qty|prix|remise_pct|taxe)$', _k)
+        if _m: _idxs.add(int(_m.group(1)))
+    items = []
+    for _i in sorted(_idxs):
+        desig = (form.get(f'item_{_i}_designation', '') or '').strip()
+        descr = (form.get(f'item_{_i}_description', '') or '').strip()
+        qty = _pf_num(form.get(f'item_{_i}_qty', 0))
+        prix = _pf_num(form.get(f'item_{_i}_prix', 0))
+        remise_pct = _pf_num(form.get(f'item_{_i}_remise_pct', 0))
+        taxe = _pf_num(form.get(f'item_{_i}_taxe', 0))
+        if not desig and not descr and qty == 0 and prix == 0:
+            continue
+        montant_ht = qty * prix * (1 - remise_pct/100)
+        items.append({'designation': desig, 'description': descr, 'qty': qty, 'prix': prix,
+                      'remise_pct': remise_pct, 'taxe': taxe, 'montant_ht': montant_ht})
+    total_ht = sum(it['montant_ht'] for it in items)
+    main_oeuvre = _pf_num(form.get('main_oeuvre', 0))
+    remise_pct_glob = _pf_num(form.get('remise_pct', 0))
+    remise_amount = round(total_ht * remise_pct_glob / 100, 0) if remise_pct_glob > 0 else _pf_num(form.get('remise_amount', 0))
+    petites_fourn = _pf_num(form.get('petites_fournitures', 0))
+    taxe_amount = sum((it['montant_ht'] - (it['montant_ht'] * remise_pct_glob/100)) * it.get('taxe', 0) / 100 for it in items)
+    total_ttc = total_ht + main_oeuvre - remise_amount + petites_fourn + taxe_amount
+    return {'items': items, 'total_ht': total_ht, 'main_oeuvre': main_oeuvre,
+            'remise_pct_glob': remise_pct_glob, 'remise_amount': remise_amount,
+            'petites_fourn': petites_fourn, 'taxe_amount': taxe_amount, 'total_ttc': total_ttc}
+
+
+@app.route('/prospects/view/<int:pid>/proforma/<int:oid>/edit', methods=['GET', 'POST'])
+@login_required
+def prospect_proforma_edit(pid, oid):
+    """v260 : Édition d'une proforma complète existante (liée à un prospect)."""
+    conn = _gdb()
+    o = conn.execute("SELECT * FROM prospect_offers WHERE id=? AND prospect_id=?", (oid, pid)).fetchone()
+    if not o:
+        conn.close(); flash("Proforma introuvable", "error")
+        return redirect(f'/prospects/view/{pid}?tab=offres')
+    o = dict(o)
+
+    if request.method == 'POST':
+        r = _pf_parse_compute(request.form)
+        title = (request.form.get('subject') or '').strip() or o.get('title') or f"Proforma {o.get('ref','')}"
+        try:
+            conn.execute("""UPDATE prospect_offers SET
+                title=?, amount=?, status=?, description=?,
+                subject=?, linked_to=?, date_emission=?, date_validite=?, assigned_to=?,
+                currency=?, discount_type=?, tags=?, allow_comments=?,
+                client_for=?, client_address=?, client_city=?, client_region=?, client_country=?, client_postal=?,
+                client_email=?, client_phone=?, items_json=?,
+                total_ht=?, remise_amount=?, remise_pct=?, petites_fournitures=?, main_oeuvre=?, taxe_amount=?, total_ttc=?,
+                notes=?
+                WHERE id=? AND prospect_id=?""",
+                (title, r['total_ttc'], request.form.get('status', o.get('status', 'brouillon')),
+                 request.form.get('notes', ''),
+                 request.form.get('subject', ''), request.form.get('linked_to', ''),
+                 request.form.get('date_emission', ''), request.form.get('date_validite', ''),
+                 request.form.get('assigned_to', ''),
+                 request.form.get('currency', 'XOF'), request.form.get('discount_type', 'before_tax'),
+                 request.form.get('tags', ''),
+                 1 if request.form.get('allow_comments') in ('1','on','true') else 0,
+                 request.form.get('client_for', ''), request.form.get('client_address', ''),
+                 request.form.get('client_city', ''), request.form.get('client_region', ''),
+                 request.form.get('client_country', 'CI'), request.form.get('client_postal', ''),
+                 request.form.get('client_email', ''), request.form.get('client_phone', ''),
+                 json.dumps(r['items']),
+                 r['total_ht'], r['remise_amount'], r['remise_pct_glob'], r['petites_fourn'],
+                 r['main_oeuvre'], r['taxe_amount'], r['total_ttc'],
+                 request.form.get('notes', ''), oid, pid))
+            conn.commit()
+            # v260 : si déjà reflétée dans la section Proforma (table devis), on met à jour ce devis
+            did = o.get('devis_id')
+            if did:
+                try:
+                    mapped = []
+                    for idx, it in enumerate(r['items'], 1):
+                        q = it['qty']; pu = it['prix']; rpct = it.get('remise_pct', 0)
+                        mapped.append({'num': idx, 'designation': it['designation'],
+                                       'detail': it.get('description', ''),
+                                       'qty': int(q) if q == int(q) else q, 'prix': pu,
+                                       'remise': round(q * pu * rpct / 100, 0)})
+                    conn.execute("""UPDATE devis SET objet=?, items_json=?, total_ht=?,
+                        main_oeuvre=?, petites_fournitures=?, remise=?, total_ttc=? WHERE id=?""",
+                        (title, json.dumps(mapped), r['total_ht'], r['main_oeuvre'],
+                         r['petites_fourn'], r['remise_amount'], r['total_ttc'], did))
+                    conn.commit()
+                except Exception as _ed:
+                    print(f"[v260] maj devis lié : {_ed}", flush=True)
+            conn.close()
+            flash(f"✅ Proforma modifiée — Total TTC : {r['total_ttc']:,.0f} XOF", "success")
+            return redirect(f'/prospects/view/{pid}/proforma/{oid}')
+        except Exception as e:
+            conn.close(); flash(f"❌ Erreur : {e}", "error")
+            return redirect(f'/prospects/view/{pid}/proforma/{oid}/edit')
+
+    # GET — formulaire pré-rempli
+    users_list = [dict(row) for row in conn.execute(
+        "SELECT id, full_name, role FROM users WHERE COALESCE(is_active,1)=1 ORDER BY full_name").fetchall()]
+    catalogue = _pf_catalogue(conn)
+    prow = conn.execute("SELECT * FROM prospects WHERE id=?", (pid,)).fetchone()
+    conn.close()
+    try: items = json.loads(o.get('items_json') or '[]')
+    except Exception: items = []
+    offer_json = {
+        'id': oid,
+        'subject': o.get('subject') or o.get('title') or '',
+        'linked_to': o.get('linked_to') or '',
+        'date_emission': (o.get('date_emission') or '')[:10],
+        'date_validite': (o.get('date_validite') or '')[:10],
+        'assigned_to': o.get('assigned_to') or '',
+        'currency': o.get('currency') or 'XOF',
+        'discount_type': o.get('discount_type') or 'before_tax',
+        'status': o.get('status') or 'brouillon',
+        'tags': o.get('tags') or '',
+        'allow_comments': o.get('allow_comments', 1),
+        'client_for': o.get('client_for') or '',
+        'client_address': o.get('client_address') or '',
+        'client_city': o.get('client_city') or '',
+        'client_region': o.get('client_region') or '',
+        'client_country': o.get('client_country') or 'CI',
+        'client_postal': o.get('client_postal') or '',
+        'client_email': o.get('client_email') or '',
+        'client_phone': o.get('client_phone') or '',
+        'main_oeuvre': o.get('main_oeuvre') or 0,
+        'remise_pct': o.get('remise_pct') or 0,
+        'petites_fournitures': o.get('petites_fournitures') or 0,
+        'notes': o.get('notes') or '',
+        'items': items,
+    }
     return render_template('prospect_proforma_new.html', page='prospects',
-        prospect=p_dict, users_list=users_list, catalogue=catalogue,
-        today=datetime.now().strftime('%Y-%m-%d'))
+        prospect=dict(prow) if prow else {'id': pid}, users_list=users_list, catalogue=catalogue,
+        today=(o.get('date_emission') or datetime.now().strftime('%Y-%m-%d'))[:10],
+        offer=o, offer_json=offer_json)
 
 
 @app.route('/prospects/view/<int:pid>/proforma/<int:oid>')
@@ -22881,7 +23032,7 @@ def _offer_to_devis(pid, oid, do_create=True):
         None, client_name, '', (o.get('assigned_to') or ''),
         objet, json.dumps(mapped),
         float(o.get('total_ht') or 0), float(o.get('petites_fournitures') or 0),
-        float(o.get('total_ttc') or 0), 0.0, float(o.get('remise_amount') or 0),
+        float(o.get('total_ttc') or 0), float(o.get('main_oeuvre') or 0), float(o.get('remise_amount') or 0),
         (o.get('notes') or ''), o.get('created_by') or session.get('user_id'), 'proforma')
     # TVA (taxe_amount) + rétro-lien
     tx = float(o.get('taxe_amount') or 0)

@@ -7,6 +7,9 @@
     <h2 style="margin:0;font-size:16px;color:#1A7A6D">📄 Proforma {{ offer.ref or '#' ~ offer.id }}</h2>
     <div style="margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <span class="badge-status pending">{{ offer.status or 'brouillon' }}</span>
+        {% if 'proforma_edit' in permissions or 'proforma' in permissions or 'admin' in permissions %}
+        <a href="/prospects/view/{{ prospect.id }}/proforma/{{ offer.id }}/edit" class="btn btn-outline btn-sm" title="Modifier cette proforma (lignes, main d'œuvre, totaux…)" style="border-color:#1A7A6D;color:#1A7A6D">✏️ Modifier</a>
+        {% endif %}
         <a href="/prospects/view/{{ prospect.id }}/proforma/{{ offer.id }}/pdf" class="btn btn-primary btn-sm" title="Télécharger le PDF à envoyer au client">📥 Exporter en PDF</a>
         <a href="/prospects/view/{{ prospect.id }}/proforma/{{ offer.id }}/publish" class="btn btn-outline btn-sm" title="La retrouver dans la section Proforma (modifier, envoyer, convertir en facture)">📋 Ouvrir dans Proforma</a>
     </div>
@@ -80,6 +83,7 @@
             <h3 style="margin:0 0 12px;font-size:13px;color:#1A7A6D">💰 Totaux</h3>
             <table style="width:100%;font-size:13px">
                 <tr><td style="padding:5px 0">Total HT :</td><td style="text-align:right"><strong>{{ '{:,.2f}'.format(offer.total_ht or 0) }} {{ offer.currency or 'XOF' }}</strong></td></tr>
+                {% if (offer.main_oeuvre or 0) > 0 %}<tr><td style="padding:5px 0">Main d'œuvre :</td><td style="text-align:right">{{ '{:,.2f}'.format(offer.main_oeuvre or 0) }} {{ offer.currency or 'XOF' }}</td></tr>{% endif %}
                 <tr><td style="padding:5px 0">Remise ({{ offer.remise_pct or 0 }}%) :</td><td style="text-align:right;color:#c53030">-{{ '{:,.2f}'.format(offer.remise_amount or 0) }} {{ offer.currency or 'XOF' }}</td></tr>
                 <tr><td style="padding:5px 0">Petites fournitures :</td><td style="text-align:right">{{ '{:,.2f}'.format(offer.petites_fournitures or 0) }} {{ offer.currency or 'XOF' }}</td></tr>
                 <tr><td style="padding:5px 0">Taxes :</td><td style="text-align:right">{{ '{:,.2f}'.format(offer.taxe_amount or 0) }} {{ offer.currency or 'XOF' }}</td></tr>
