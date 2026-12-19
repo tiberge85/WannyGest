@@ -22743,11 +22743,34 @@ def prospect_proforma_new(pid):
     # GET — afficher formulaire
     users_list = [dict(r) for r in conn.execute(
         "SELECT id, full_name, role FROM users WHERE COALESCE(is_active,1)=1 ORDER BY full_name").fetchall()]
+
+    # v257 : Catalogue d'articles pour l'autocomplétion de la désignation
+    catalogue = []
+    try:
+        for r in conn.execute("""SELECT reference, designation, unite, categorie,
+                prix_unitaire, prix_vente_particulier, prix_vente_pme, prix_vente_grande_entreprise
+                FROM mg_stock_articles
+                WHERE COALESCE(designation,'') <> ''
+                ORDER BY designation"""):
+            rr = dict(r)
+            prix = rr.get('prix_vente_particulier') or rr.get('prix_unitaire') or 0
+            catalogue.append({
+                'reference': rr.get('reference') or '',
+                'designation': rr.get('designation') or '',
+                'unite': rr.get('unite') or '',
+                'categorie': rr.get('categorie') or '',
+                'prix': prix,
+                'prix_particulier': rr.get('prix_vente_particulier') or rr.get('prix_unitaire') or 0,
+                'prix_pme': rr.get('prix_vente_pme') or 0,
+                'prix_grande': rr.get('prix_vente_grande_entreprise') or 0,
+            })
+    except Exception:
+        catalogue = []
     conn.close()
-    
+
     p_dict = dict(p) if hasattr(p, 'keys') else p
     return render_template('prospect_proforma_new.html', page='prospects',
-        prospect=p_dict, users_list=users_list,
+        prospect=p_dict, users_list=users_list, catalogue=catalogue,
         today=datetime.now().strftime('%Y-%m-%d'))
 
 
