@@ -5293,6 +5293,67 @@ try:
 except Exception as _e:
     print(f"[v203-Perms] Erreur : {_e}", flush=True)
 
+# v256 : Rôle 'commercial' — accès complet au contenu commercial / CRM.
+# Les commerciaux ne voyaient pas Prospects, Devis, Suivi commercial, Contrats, etc.
+# car leur rôle n'avait pas les permissions correspondantes (section_crm, clients,
+# proforma, visites, contrats...). On accorde (sans rien retirer) tout le socle commercial.
+# L'admin peut ensuite ajuster dans Rôles & permissions ; on re-répare uniquement si le
+# rôle a été entièrement vidé de son socle CRM (section_crm + clients + proforma absents).
+_COMMERCIAL_CRM_PERMS = [
+    'dashboard', 'dashboard_general',
+    'section_crm', 'section_calendrier',
+    'clients', 'clients_edit', 'prospects',
+    'proforma', 'proforma_edit', 'proforma_view', 'convertir_devis',
+    'visites', 'visites_edit',
+    'contrats', 'implantation',
+    'field_report_create', 'field_report_view_all',
+    'creances_view', 'client_requests_view',
+    'roadmap_view', 'project_create', 'project_close', 'project_contract',
+    'pointage', 'pointage_view',
+]
+try:
+    from models import (get_db as _v256db, list_agencies as _v256list,
+                        set_forced_agency as _v256set, clear_forced_agency as _v256clear)
+    try: _ags256 = _v256list() or [{'id': 1}]
+    except Exception: _ags256 = [{'id': 1}]
+    _n256 = 0
+    for _ag in _ags256:
+        try:
+            _v256set(_ag.get('id', 1))
+            _c256 = _v256db()
+            _f256 = _c256.execute("SELECT value FROM app_settings WHERE key='v256_commercial_crm_seeded'").fetchone()
+            # auto-réparation : re-seed si le socle CRM a totalement disparu du rôle
+            try:
+                _core256 = _c256.execute(
+                    "SELECT COUNT(*) FROM permissions WHERE role='commercial' AND permission IN ('section_crm','clients','proforma')"
+                ).fetchone()
+                _core256 = (_core256[0] if _core256 else 0)
+            except Exception:
+                _core256 = 0
+            if (not _f256) or (_core256 == 0):
+                _added256 = 0
+                for _p in _COMMERCIAL_CRM_PERMS:
+                    try:
+                        if not _c256.execute("SELECT 1 FROM permissions WHERE role='commercial' AND permission=?", (_p,)).fetchone():
+                            _c256.execute("INSERT INTO permissions (role, permission) VALUES ('commercial', ?)", (_p,))
+                            _added256 += 1
+                    except Exception: pass
+                try:
+                    _c256.execute("INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('v256_commercial_crm_seeded','1',datetime('now'))")
+                except Exception: pass
+                _c256.commit()
+                if _added256: _n256 += _added256
+            _c256.close()
+        except Exception:
+            pass
+        finally:
+            try: _v256clear()
+            except Exception: pass
+    if _n256:
+        print(f"[v256-Perms] Rôle 'commercial' : accès CRM complet accordé ({_n256} permission(s) ajoutée(s))", flush=True)
+except Exception as _e:
+    print(f"[v256-Perms] Erreur : {_e}", flush=True)
+
 # v206 : LIEN EXPLICITE employé ↔ compte utilisateur (fiabilise « Mes bulletins »).
 # Le rapprochement flou (email/matricule/nom) échoue dès que la fiche employé et le
 # compte n'ont aucun champ commun. On stocke donc un lien que la RH peut fixer à la main,

@@ -194,7 +194,7 @@
     </thead>
     <tbody id="itemsBody">
         <tr id="row_1">
-            <td><input type="text" name="item_1_designation" placeholder="Article"></td>
+            <td><input type="text" class="art-auto" autocomplete="off" name="item_1_designation" placeholder="Tapez les 1res lettres…"></td>
             <td><input type="text" name="item_1_description" placeholder="Description"></td>
             <td><input type="number" class="num-input qty" name="item_1_qty" step="0.01" min="0" value="0" onchange="calcLine(1)"></td>
             <td><input type="number" class="num-input prix" name="item_1_prix" step="0.01" min="0" value="0" onchange="calcLine(1)"></td>
@@ -257,6 +257,7 @@
 
 <script>
 var rowCount = 1;
+var CATALOGUE = {{ catalogue|tojson }};
 
 function calcLine(i) {
     var row = document.getElementById('row_' + i);
@@ -276,7 +277,7 @@ function addRow() {
     var tr = document.createElement('tr');
     tr.id = 'row_' + i;
     tr.innerHTML = `
-        <td><input type="text" name="item_${i}_designation" placeholder="Article"></td>
+        <td><input type="text" class="art-auto" autocomplete="off" name="item_${i}_designation" placeholder="Tapez les 1res lettres…"></td>
         <td><input type="text" name="item_${i}_description" placeholder="Description"></td>
         <td><input type="number" class="num-input qty" name="item_${i}_qty" step="0.01" min="0" value="0" onchange="calcLine(${i})"></td>
         <td><input type="number" class="num-input prix" name="item_${i}_prix" step="0.01" min="0" value="0" onchange="calcLine(${i})"></td>
@@ -327,6 +328,97 @@ document.querySelector('select[name="currency"]').addEventListener('change', fun
 });
 
 calcTotals();
+
+// v257 : Autocomplétion catalogue sur la désignation d'article
+(function(){
+  if (!Array.isArray(CATALOGUE) || !CATALOGUE.length) return;
+  function norm(s){ return (s||'').toString().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,''); }
+  function escapeHtml(s){ return (s||'').replace(/[&<>"]/g, function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
+  function fmt(n){ return (parseFloat(n)||0).toLocaleString('fr-FR'); }
+
+  var idx = CATALOGUE.map(function(a){
+    return { a:a, key: norm(a.designation)+' '+norm(a.reference)+' '+norm(a.categorie) };
+  });
+
+  var box = document.createElement('div');
+  box.id = 'artAcBox';
+  box.style.cssText = 'position:absolute;z-index:99999;display:none;max-height:260px;overflow-y:auto;'+
+    'background:#fff;border:1px solid #cbd5e0;border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.18);'+
+    'min-width:260px;font-size:13px';
+  document.body.appendChild(box);
+
+  var curInput = null, items = [], sel = -1;
+
+  function hide(){ box.style.display='none'; items=[]; sel=-1; }
+  function place(input){
+    var r = input.getBoundingClientRect();
+    box.style.left  = (r.left + window.scrollX) + 'px';
+    box.style.top   = (r.bottom + window.scrollY + 2) + 'px';
+    box.style.width = Math.max(r.width, 260) + 'px';
+  }
+  function render(){
+    if(!items.length){ hide(); return; }
+    box.innerHTML = items.map(function(it, i){
+      var a = it.a;
+      var hl  = (i===sel) ? 'background:#e8f0ff;' : '';
+      var ref = a.reference ? '<span style="color:#888;font-size:11px"> · '+escapeHtml(a.reference)+'</span>' : '';
+      var prix= a.prix ? '<span style="float:right;color:#1f7a4d;font-weight:600">'+fmt(a.prix)+' F</span>' : '';
+      return '<div class="art-ac-item" data-i="'+i+'" style="padding:7px 10px;cursor:pointer;border-bottom:1px solid #f0f0f0;'+hl+'">'+
+             prix+'<strong>'+escapeHtml(a.designation)+'</strong>'+ref+'</div>';
+    }).join('');
+  }
+  function search(q){
+    var nq = norm(q); if(nq.length < 1) return [];
+    var out = [];
+    for(var k=0;k<idx.length && out.length<12;k++){ if(idx[k].key.indexOf(nq) !== -1) out.push(idx[k]); }
+    return out;
+  }
+  function openFor(t){
+    curInput = t; items = search(t.value); sel = -1; place(t); render();
+    box.style.display = items.length ? 'block' : 'none';
+  }
+  function choose(it){
+    if(!curInput || !it) return;
+    var a = it.a, row = curInput.closest('tr');
+    curInput.value = a.designation;
+    if(row){
+      var prix = row.querySelector('.prix');
+      if(prix && a.prix){ prix.value = a.prix; }
+      var desc = row.querySelector('input[name$="_description"]');
+      if(desc && !desc.value && a.reference){ desc.value = a.reference; }
+      var m = (row.id||'').match(/row_(\d+)/);
+      if(m && typeof calcLine === 'function'){ calcLine(parseInt(m[1],10)); }
+    }
+    hide();
+  }
+
+  document.addEventListener('input', function(e){
+    var t = e.target;
+    if(t && t.classList && t.classList.contains('art-auto')) openFor(t);
+  });
+  document.addEventListener('focusin', function(e){
+    var t = e.target;
+    if(t && t.classList && t.classList.contains('art-auto') && t.value && t.value.length>=1) openFor(t);
+  });
+  box.addEventListener('mousedown', function(e){
+    var el = e.target.closest('.art-ac-item'); if(!el) return;
+    e.preventDefault();
+    choose(items[parseInt(el.getAttribute('data-i'),10)]);
+  });
+  document.addEventListener('keydown', function(e){
+    if(box.style.display==='none' || !curInput) return;
+    if(e.key==='ArrowDown'){ e.preventDefault(); sel=Math.min(sel+1, items.length-1); render(); }
+    else if(e.key==='ArrowUp'){ e.preventDefault(); sel=Math.max(sel-1, 0); render(); }
+    else if(e.key==='Enter'){ if(sel>=0){ e.preventDefault(); choose(items[sel]); } }
+    else if(e.key==='Escape'){ hide(); }
+  });
+  document.addEventListener('click', function(e){
+    if(e.target.classList && e.target.classList.contains('art-auto')) return;
+    if(box.contains(e.target)) return;
+    hide();
+  });
+  window.addEventListener('scroll', function(){ if(curInput && box.style.display!=='none') place(curInput); }, true);
+})();
 </script>
 
 {% endblock %}
