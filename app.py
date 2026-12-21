@@ -54462,13 +54462,15 @@ def _commercial_perf(annee):
             autres[m] += montant
     rows = []
     year_obj = 0; year_ca = 0
+    team_totals = [{'nom': t['nom'], 'obj': 0.0, 'real': 0.0} for t in team]   # v265 : totaux annuels/commercial
     for m in range(1, 13):
         cells = []; m_obj = 0; m_ca = 0
-        for t in team:
+        for ti, t in enumerate(team):
             obj = obj_matrix.get(t['id'], {}).get(m, _visa_num(t.get('objectif_mensuel')))
             real = ca[m].get(t['nom'], 0)
             cells.append({'nom': t['nom'], 'obj': obj, 'real': real,
                           'pct': (real / obj * 100 if obj else 0)})
+            team_totals[ti]['obj'] += obj; team_totals[ti]['real'] += real
             m_obj += obj; m_ca += real
         m_ca_total = m_ca + autres[m]
         rows.append({'mois': _MOIS_FR[m-1], 'num': m, 'cells': cells, 'autres': autres[m],
@@ -54477,6 +54479,7 @@ def _commercial_perf(annee):
         year_obj += m_obj; year_ca += m_ca_total
     return {'annee': annee, 'team': team, 'rows': rows, 'year_obj': year_obj, 'year_ca': year_ca,
             'year_pct': (year_ca / year_obj * 100 if year_obj else 0),
+            'team_totals': team_totals,
             'has_autres': any(autres[m] for m in range(1, 13))}
 
 @app.route('/suivi-commercial/performance')
