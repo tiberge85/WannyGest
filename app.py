@@ -11035,28 +11035,45 @@ def devis_to_invoice(did):
     base_ht = pieces_ht + mo                                 # base taxable (pièces + main d'œuvre)
     net_ht  = base_ht + pf - rem                             # total HT après fournitures et remise
 
-    # Étape de confirmation : laisse cocher/décocher la TVA avant de convertir
+    # v262 : 2ᵉ taxe paramétrable (ex. AIRSI) — nom + taux par défaut (réglables)
+    try: _dp = get_doc_params() or {}
+    except Exception: _dp = {}
+    tax2_name_def = (_dp.get('tax2_name') or 'AIRSI')
+    try: tax2_rate_def = float(_dp.get('tax2_rate') or 0)
+    except Exception: tax2_rate_def = 0.0
+
+    # Étape de confirmation : laisse cocher/décocher la TVA et la 2ᵉ taxe avant de convertir
     if request.args.get('go') != '1':
         default_tva = d_had_tva
         return render_template('devis_convert_confirm.html', page='devis', d=d, did=did,
                                base_ht=net_ht, rate=rate, default_tva=default_tva,
-                               tva_preview=round((base_ht - rem) * rate / 100))
+                               tva_preview=round((base_ht - rem) * rate / 100),
+                               pieces_ht=pieces_ht, mo=mo, pf=pf, rem=rem, net_ht=net_ht,
+                               tax2_name=tax2_name_def, tax2_rate=tax2_rate_def)
 
     _p = (request.args.get('tva') or '').strip().lower()
     apply_tva = (_p not in ('0', 'false', 'off', 'no', ''))
     tva_amount = round((base_ht - rem) * rate / 100) if apply_tva else 0.0
-    total_ttc = net_ht + tva_amount                         # = pièces + MO + PF − remise + TVA
+    # v262 : 2ᵉ taxe (AIRSI) — calculée sur le HT net (pièces + MO + PF − remise)
+    tax2_on = (request.args.get('tax2') or '').strip().lower() in ('1', 'true', 'on', 'yes')
+    tax2_name = (request.args.get('tax2_name') or tax2_name_def or 'AIRSI').strip() or 'AIRSI'
+    tax2_rate = _to_float(request.args.get('tax2_rate'), tax2_rate_def)
+    tax2_amount = round(net_ht * tax2_rate / 100) if (tax2_on and tax2_rate > 0) else 0.0
+    total_ttc = net_ht + tva_amount + tax2_amount           # = pièces + MO + PF − remise + TVA + 2ᵉ taxe
 
     ref = f"FAC-{datetime.now().strftime('%Y%m%d%H%M%S')}"
     conn = _gdb(); _ensure_invoice_breakdown(conn)
     conn.execute("""INSERT INTO invoices (reference, client_name, client_id, amount, objet,
         total_ht, tva, tva_amount, tva_active, tva_rate, total_ttc, main_oeuvre, remise,
-        petites_fournitures, items_json, devis_id, status, notes)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        petites_fournitures, tax2_active, tax2_name, tax2_rate, tax2_amount,
+        items_json, devis_id, status, notes)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (ref, d.get('client_name',''), d.get('client_id'), total_ttc,
          d.get('objet',''), pieces_ht, tva_amount, tva_amount, (1 if apply_tva else 0), rate, total_ttc,
-         mo, rem, pf, d.get('items_json',''), did, 'a_envoyer',
-         f"Convertie depuis devis {d.get('reference','')}" + (" (sans TVA)" if not apply_tva else "")))
+         mo, rem, pf, (1 if tax2_amount > 0 else 0), tax2_name, tax2_rate, tax2_amount,
+         d.get('items_json',''), did, 'a_envoyer',
+         f"Convertie depuis devis {d.get('reference','')}" + (" (sans TVA)" if not apply_tva else "")
+         + (f" + {tax2_name} {tax2_rate:.0f}%" if tax2_amount > 0 else "")))
     conn.commit(); conn.close()
     user = get_user_by_id(session['user_id'])
     log_activity(session['user_id'], user['full_name'] if user else '?',
@@ -11212,6 +11229,10 @@ def _build_invoice_pdf_data(inv_row, conn):
         'tva_active': bool(inv.get('tva_active')) or _f(inv.get('tva')) > 0,
         'tva_rate': _f(inv.get('tva_rate')) or 18,
         'tva_amount': _f(inv.get('tva')),
+        # v262 : 2ᵉ taxe (ex. AIRSI)
+        'tax2_name': inv.get('tax2_name') or 'AIRSI',
+        'tax2_rate': _f(inv.get('tax2_rate')),
+        'tax2_amount': _f(inv.get('tax2_amount')),
         'notes': inv.get('notes', ''),
         'redacteur': redacteur,
         'redacteur_date': redacteur_date,
@@ -11278,6 +11299,15 @@ def invoice_preview(fid):
         'amount': _f(inv.get('total_ttc')) or _f(inv.get('amount')),
         'tva_apply': 1 if (inv.get('tva_active') or _f(inv.get('tva')) > 0) else 0,
         'tva_rate': _f(inv.get('tva_rate')) or 18,
+        'tva_amount': _f(inv.get('tva_amount')) or _f(inv.get('tva')),
+        # v247/v262 : détail complet pour l'affichage (MO / PF / remise / 2ᵉ taxe)
+        'total_ht': _f(inv.get('total_ht')),
+        'main_oeuvre': _f(inv.get('main_oeuvre')),
+        'petites_fournitures': _f(inv.get('petites_fournitures')),
+        'remise': _f(inv.get('remise')),
+        'tax2_name': inv.get('tax2_name') or 'AIRSI',
+        'tax2_rate': _f(inv.get('tax2_rate')),
+        'tax2_amount': _f(inv.get('tax2_amount')),
         'decision_motif': inv.get('notes') or '',
         'decided_by_name': inv.get('signed_by') or inv.get('redacteur') or '',
         'facturation_decided_at': inv.get('signed_at') or inv.get('created_at') or '',
@@ -55344,11 +55374,17 @@ def admin_doublons():
 # converties en relisant les composants du devis source.
 
 def _ensure_invoice_breakdown(conn):
-    for col in ('main_oeuvre', 'remise', 'petites_fournitures'):
+    for col in ('main_oeuvre', 'remise', 'petites_fournitures',
+                'tax2_active', 'tax2_rate', 'tax2_amount'):
         try:
             conn.execute("ALTER TABLE invoices ADD COLUMN %s REAL DEFAULT 0" % col)
         except Exception:
             pass
+    # v262 : nom de la 2ᵉ taxe (ex. AIRSI)
+    try:
+        conn.execute("ALTER TABLE invoices ADD COLUMN tax2_name TEXT DEFAULT ''")
+    except Exception:
+        pass
     conn.commit()
     try:
         _backfill_invoice_breakdown(conn)

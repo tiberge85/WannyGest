@@ -2748,6 +2748,9 @@ def generate_devis_pdf(devis_data, output_path, logo_path=None, doc_params=None)
     # Si TVA active mais montant non calculé, on le calcule
     if tva_active and not tva_amount and total_ht:
         tva_amount = round(total_ht * tva_rate / 100, 0)
+    # v262 : 2ᵉ taxe optionnelle (ex. AIRSI)
+    tax2_amount = float(devis_data.get('tax2_amount', 0) or 0)
+    tax2_name = (devis_data.get('tax2_name') or 'AIRSI')
     
     # =========================================================
     # HEADER : Logo + nom société + liste services (comme modèle)
@@ -2959,6 +2962,9 @@ def generate_devis_pdf(devis_data, output_path, logo_path=None, doc_params=None)
     if tva_active and tva_amount > 0:
         totaux_rows.append(['', Paragraph(f"TVA ({tva_rate:.0f}%)", s_right),
                             Paragraph(f"{fmt(tva_amount)}XOF", s_right)])
+    if tax2_amount > 0:
+        totaux_rows.append(['', Paragraph(f"{tax2_name}", s_right),
+                            Paragraph(f"{fmt(tax2_amount)}XOF", s_right)])
     tot_t = Table(totaux_rows, colWidths=[110*mm, 32*mm, 38*mm])
     tot_t.setStyle(TableStyle([
         ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
