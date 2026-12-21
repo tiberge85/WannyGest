@@ -54359,6 +54359,143 @@ def suivi_commercial_action_delete(aid):
     return redirect('/suivi-commercial/devis/' + str(did) if did else '/suivi-commercial')
 
 
+# ==================== SUIVI COMMERCIAL — ÉQUIPE, OBJECTIFS & PERFORMANCE (v263) ====================
+_MOIS_FR = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août',
+            'Septembre', 'Octobre', 'Novembre', 'Décembre']
+
+def _ensure_commercial_team(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS commercial_team (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        nom TEXT NOT NULL,
+        role_label TEXT DEFAULT '',
+        objectif_mensuel REAL DEFAULT 0,
+        ordre INTEGER DEFAULT 0,
+        active INTEGER DEFAULT 1)""")
+    conn.commit()
+    # Amorçage initial (modifiable ensuite) si la table est vide — valeurs de l'Excel RAMYA
+    try:
+        n = conn.execute("SELECT COUNT(*) FROM commercial_team").fetchone()[0]
+    except Exception:
+        n = 1
+    if not n:
+        for i, (nom, role, obj) in enumerate([
+            ('DOHO-DEGOUE CHRISTELLE', 'Responsable commercial', 10000000),
+            ('KOUAME EMMANUEL', 'Commercial 1', 5000000),
+            ('Commercial 2', 'Commercial 2', 5000000)]):
+            conn.execute("INSERT INTO commercial_team (nom, role_label, objectif_mensuel, ordre, active) VALUES (?,?,?,?,1)",
+                         (nom, role, obj, i))
+        conn.commit()
+
+def _commercial_team_list(conn):
+    _ensure_commercial_team(conn)
+    return [dict(r) for r in conn.execute(
+        "SELECT * FROM commercial_team WHERE COALESCE(active,1)=1 ORDER BY ordre, id").fetchall()]
+
+def _commercial_perf(annee):
+    """Matrice objectif vs CA réalisé par commercial et par mois pour l'année donnée.
+    CA réalisé = devis au statut 'accepte' (montant total_ttc), attribué au commercial
+    (contact_commercial) et au mois (date de signature, sinon émission, sinon création)."""
+    conn = _gdb()
+    team = _commercial_team_list(conn)
+    users_map = {u['id']: u['full_name'] for u in conn.execute("SELECT id, full_name FROM users").fetchall()}
+    won = [dict(r) for r in conn.execute(
+        "SELECT contact_commercial, created_by, total_ttc, issue_date, created_at, signed_at "
+        "FROM devis WHERE status='accepte'").fetchall()]
+    conn.close()
+    tnames = {}
+    for t in team:
+        tnames[_norm_txt(t['nom'])] = t['nom']
+    def _match(raw):
+        n = _norm_txt(raw or '')
+        if not n: return None
+        if n in tnames: return tnames[n]
+        for k, v in tnames.items():
+            if k and (k in n or n in k): return v
+        return None
+    ca = {m: {} for m in range(1, 13)}
+    autres = {m: 0.0 for m in range(1, 13)}
+    for w in won:
+        montant = _visa_num(w.get('total_ttc'))
+        if not montant: continue
+        dt = (w.get('signed_at') or w.get('issue_date') or w.get('created_at') or '')[:10]
+        try:
+            y = int(dt[:4]); m = int(dt[5:7])
+        except Exception:
+            continue
+        if y != annee or not (1 <= m <= 12): continue
+        tnom = _match(_suivi_commercial_name(w, users_map))
+        if tnom:
+            ca[m][tnom] = ca[m].get(tnom, 0) + montant
+        else:
+            autres[m] += montant
+    rows = []
+    year_obj = 0; year_ca = 0
+    for m in range(1, 13):
+        cells = []; m_obj = 0; m_ca = 0
+        for t in team:
+            obj = _visa_num(t.get('objectif_mensuel'))
+            real = ca[m].get(t['nom'], 0)
+            cells.append({'nom': t['nom'], 'obj': obj, 'real': real,
+                          'pct': (real / obj * 100 if obj else 0)})
+            m_obj += obj; m_ca += real
+        m_ca_total = m_ca + autres[m]
+        rows.append({'mois': _MOIS_FR[m-1], 'num': m, 'cells': cells, 'autres': autres[m],
+                     'obj_total': m_obj, 'ca_total': m_ca_total,
+                     'pct_total': (m_ca_total / m_obj * 100 if m_obj else 0)})
+        year_obj += m_obj; year_ca += m_ca_total
+    return {'annee': annee, 'team': team, 'rows': rows, 'year_obj': year_obj, 'year_ca': year_ca,
+            'year_pct': (year_ca / year_obj * 100 if year_obj else 0),
+            'has_autres': any(autres[m] for m in range(1, 13))}
+
+@app.route('/suivi-commercial/performance')
+@permission_required_any('proforma_edit', 'proforma_view', 'commercial', 'responsable_commercial', 'comptabilite', 'admin')
+def suivi_commercial_performance():
+    try: annee = int(request.args.get('annee') or datetime.now().year)
+    except Exception: annee = datetime.now().year
+    perf = _commercial_perf(annee)
+    cur = datetime.now().year
+    return render_template('suivi_performance.html', page='suivi_commercial',
+                           perf=perf, annee=annee, fmt=_visa_fmt,
+                           annees=list(range(cur + 1, cur - 4, -1)))
+
+@app.route('/suivi-commercial/objectifs')
+@permission_required_any('proforma_edit', 'responsable_commercial', 'comptabilite', 'admin')
+def suivi_commercial_objectifs():
+    conn = _gdb(); team = _commercial_team_list(conn); conn.close()
+    return render_template('suivi_objectifs.html', page='suivi_commercial', team=team, fmt=_visa_fmt)
+
+@app.route('/suivi-commercial/objectifs/save', methods=['POST'])
+@permission_required_any('proforma_edit', 'responsable_commercial', 'admin')
+def suivi_commercial_objectifs_save():
+    conn = _gdb(); _ensure_commercial_team(conn)
+    ids = request.form.getlist('id')
+    for i, mid in enumerate(ids):
+        nom = (request.form.get('nom_%s' % mid) or '').strip()
+        role = (request.form.get('role_%s' % mid) or '').strip()
+        obj = _to_float(request.form.get('obj_%s' % mid), 0)
+        actif = 1 if request.form.get('active_%s' % mid) in ('1', 'on', 'true') else 0
+        if not nom:
+            continue
+        conn.execute("UPDATE commercial_team SET nom=?, role_label=?, objectif_mensuel=?, ordre=?, active=? WHERE id=?",
+                     (nom, role, obj, i, actif, mid))
+    new_nom = (request.form.get('new_nom') or '').strip()
+    if new_nom:
+        conn.execute("INSERT INTO commercial_team (nom, role_label, objectif_mensuel, ordre, active) VALUES (?,?,?,999,1)",
+                     (new_nom, (request.form.get('new_role') or '').strip(), _to_float(request.form.get('new_obj'), 0)))
+    conn.commit(); conn.close()
+    flash("Équipe et objectifs enregistrés.", "success")
+    return redirect('/suivi-commercial/objectifs')
+
+@app.route('/suivi-commercial/objectifs/delete/<int:mid>', methods=['POST'])
+@permission_required_any('proforma_edit', 'responsable_commercial', 'admin')
+def suivi_commercial_objectifs_delete(mid):
+    conn = _gdb(); _ensure_commercial_team(conn)
+    conn.execute("DELETE FROM commercial_team WHERE id=?", (mid,))
+    conn.commit(); conn.close()
+    flash("Membre supprimé.", "success")
+    return redirect('/suivi-commercial/objectifs')
+
+
 # ==================== SUIVI COMMERCIAL — MOTIFS DE REFUS + RAPPORTS PDF/EXCEL (v239) ====================
 
 def _suivi_refus_stats():
