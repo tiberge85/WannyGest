@@ -12,6 +12,7 @@
             {% for y in annees %}<option value="{{ y }}" {% if y == annee %}selected{% endif %}>{{ y }}</option>{% endfor %}
         </select>
     </form>
+    <a href="/suivi-commercial/objectifs-mensuels?annee={{ annee }}" class="btn btn-outline btn-sm">🎯 Objectifs mensuels</a>
     <a href="/suivi-commercial/objectifs" class="btn btn-outline btn-sm">👥 Équipe & objectifs</a>
 </div>
 
@@ -34,6 +35,38 @@
         <div style="font-size:20px;font-weight:800;color:{{ pctcol(perf.year_pct) }}">{{ '{:.0f}'.format(perf.year_pct) }} %</div>
     </div>
 </div>
+
+<!-- Graphiques (comme le tableau de bord Excel) -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin-bottom:16px">
+  <div style="background:#fff;border-radius:10px;padding:14px;box-shadow:0 1px 3px rgba(0,0,0,.06)">
+    <div style="font-size:12px;font-weight:700;color:#1a3a5c;margin-bottom:8px">Objectif vs Réalisé par commercial — {{ annee }}</div>
+    <div style="height:260px"><canvas id="chartCom"></canvas></div>
+  </div>
+  <div style="background:#fff;border-radius:10px;padding:14px;box-shadow:0 1px 3px rgba(0,0,0,.06)">
+    <div style="font-size:12px;font-weight:700;color:#1a3a5c;margin-bottom:8px">Objectif vs Réalisé — Équipe par mois — {{ annee }}</div>
+    <div style="height:260px"><canvas id="chartMois"></canvas></div>
+  </div>
+</div>
+<script>
+var _teamNames = [{% for t in perf.team %}{{ t.nom|tojson }}{{ "," if not loop.last }}{% endfor %}];
+var _teamObj = [{% for tt in perf.team_totals %}{{ tt.obj }}{{ "," if not loop.last }}{% endfor %}];
+var _teamReal = [{% for tt in perf.team_totals %}{{ tt.real }}{{ "," if not loop.last }}{% endfor %}];
+var _mois = [{% for r in perf.rows %}{{ r.mois[:3]|tojson }}{{ "," if not loop.last }}{% endfor %}];
+var _moisObj = [{% for r in perf.rows %}{{ r.obj_total }}{{ "," if not loop.last }}{% endfor %}];
+var _moisReal = [{% for r in perf.rows %}{{ r.ca_total }}{{ "," if not loop.last }}{% endfor %}];
+(function(){
+  if(typeof Chart==='undefined') return;
+  var opt={responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'bottom',labels:{font:{size:11}}}},
+           scales:{y:{ticks:{callback:function(v){return (v/1000000)+'M';}}}}};
+  new Chart(document.getElementById('chartCom'),{type:'bar',data:{labels:_teamNames,datasets:[
+    {label:'Objectif',data:_teamObj,backgroundColor:'#c7d2cf'},
+    {label:'Réalisé',data:_teamReal,backgroundColor:'#1A7A6D'}]},options:opt});
+  new Chart(document.getElementById('chartMois'),{data:{labels:_mois,datasets:[
+    {type:'bar',label:'Objectif',data:_moisObj,backgroundColor:'#f0c9a8'},
+    {type:'line',label:'Réalisé',data:_moisReal,borderColor:'#e8672a',backgroundColor:'#e8672a',tension:.3,fill:false,pointRadius:3}]},options:opt});
+})();
+</script>
 
 <div class="card"><div class="card-body" style="padding:0;overflow-x:auto">
 <table style="width:100%;border-collapse:collapse;font-size:12px;min-width:720px">
