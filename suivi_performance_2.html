@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% block title %}WannyGest — Tableau de bord commercial{% endblock %}
+{% block content %}
+{% macro pctcol(p) %}{% if p >= 100 %}#2e7d32{% elif p >= 70 %}#e67e22{% else %}#c53030{% endif %}{% endmacro %}
+
+<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px">
+    <a href="/suivi-commercial" class="btn btn-outline btn-sm">← Suivi commercial</a>
+    <h2 style="margin:0;font-size:17px;color:#1A7A6D">📊 Tableau de bord commercial</h2>
+    <form method="get" action="/suivi-commercial/performance" style="margin-left:auto;display:flex;gap:6px;align-items:center">
+        <label style="font-size:12px;color:#666">Année</label>
+        <select name="annee" onchange="this.form.submit()" style="padding:6px 10px;border:1.5px solid #ddd;border-radius:6px">
+            {% for y in annees %}<option value="{{ y }}" {% if y == annee %}selected{% endif %}>{{ y }}</option>{% endfor %}
+        </select>
+    </form>
+    <a href="/suivi-commercial/objectifs-mensuels?annee={{ annee }}" class="btn btn-outline btn-sm">🎯 Objectifs mensuels</a>
+    <a href="/suivi-commercial/objectifs" class="btn btn-outline btn-sm">👥 Équipe & objectifs</a>
+</div>
+
+{% if not perf.team %}
+<div style="background:#fff3cd;padding:14px;border-radius:10px">Aucun commercial défini. <a href="/suivi-commercial/objectifs">Définir l'équipe et les objectifs →</a></div>
+{% else %}
+
+<!-- Cartes annuelles -->
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:16px">
+    <div style="background:#fff;border-radius:10px;padding:14px;box-shadow:0 1px 3px rgba(0,0,0,.06)">
+        <div style="font-size:11px;color:#888;text-transform:uppercase">Objectif annuel</div>
+        <div style="font-size:20px;font-weight:800;color:#1a3a5c">{{ fmt(perf.year_obj) }} F</div>
+    </div>
+    <div style="background:#fff;border-radius:10px;padding:14px;box-shadow:0 1px 3px rgba(0,0,0,.06)">
+        <div style="font-size:11px;color:#888;text-transform:uppercase">CA réalisé {{ annee }}</div>
+        <div style="font-size:20px;font-weight:800;color:#1A7A6D">{{ fmt(perf.year_ca) }} F</div>
+    </div>
+    <div style="background:#fff;border-radius:10px;padding:14px;box-shadow:0 1px 3px rgba(0,0,0,.06)">
+        <div style="font-size:11px;color:#888;text-transform:uppercase">Atteinte annuelle</div>
+        <div style="font-size:20px;font-weight:800;color:{{ pctcol(perf.year_pct) }}">{{ '{:.0f}'.format(perf.year_pct) }} %</div>
+    </div>
+</div>
+
+<div class="card"><div class="card-body" style="padding:0;overflow-x:auto">
+<table style="width:100%;border-collapse:collapse;font-size:12px;min-width:720px">
+    <thead>
+        <tr style="background:#1A7A6D;color:#fff">
+            <th rowspan="2" style="padding:8px 10px;text-align:left;position:sticky;left:0;background:#1A7A6D">Mois</th>
+            {% for t in perf.team %}<th colspan="3" style="padding:8px 10px;text-align:center;border-left:1px solid rgba(255,255,255,.25)">{{ t.nom }}{% if t.role_label %}<div style="font-weight:400;font-size:10px;opacity:.85">{{ t.role_label }}</div>{% endif %}</th>{% endfor %}
+            <th colspan="3" style="padding:8px 10px;text-align:center;border-left:2px solid #fff;background:#0f5a51">ÉQUIPE</th>
+        </tr>
+        <tr style="background:#157065;color:#fff;font-size:10px">
+            {% for t in perf.team %}
+            <th style="padding:5px 8px;text-align:right;border-left:1px solid rgba(255,255,255,.2)">Objectif</th>
+            <th style="padding:5px 8px;text-align:right">Réalisé</th>
+            <th style="padding:5px 8px;text-align:center">%</th>
+            {% endfor %}
+            <th style="padding:5px 8px;text-align:right;border-left:2px solid #fff;background:#0f5a51">Objectif</th>
+            <th style="padding:5px 8px;text-align:right;background:#0f5a51">Réalisé</th>
+            <th style="padding:5px 8px;text-align:center;background:#0f5a51">%</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for row in perf.rows %}
+        <tr style="border-bottom:1px solid #eee">
+            <td style="padding:6px 10px;font-weight:600;position:sticky;left:0;background:#fff">{{ row.mois }}</td>
+            {% for c in row.cells %}
+            <td style="padding:6px 8px;text-align:right;border-left:1px solid #f2f2f2;color:#555">{{ fmt(c.obj) }}</td>
+            <td style="padding:6px 8px;text-align:right;font-weight:600">{{ fmt(c.real) }}</td>
+            <td style="padding:6px 8px;text-align:center;font-weight:700;color:{{ pctcol(c.pct) }}">{% if c.obj %}{{ '{:.0f}'.format(c.pct) }}%{% else %}—{% endif %}</td>
+            {% endfor %}
+            <td style="padding:6px 8px;text-align:right;border-left:2px solid #cfe6e0;background:#f3faf8;color:#555">{{ fmt(row.obj_total) }}</td>
+            <td style="padding:6px 8px;text-align:right;background:#f3faf8;font-weight:700">{{ fmt(row.ca_total) }}</td>
+            <td style="padding:6px 8px;text-align:center;background:#f3faf8;font-weight:800;color:{{ pctcol(row.pct_total) }}">{% if row.obj_total %}{{ '{:.0f}'.format(row.pct_total) }}%{% else %}—{% endif %}</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+    <tfoot>
+        <tr style="background:#eef6f4;font-weight:800;border-top:2px solid #1A7A6D">
+            <td style="padding:8px 10px;position:sticky;left:0;background:#eef6f4">TOTAL {{ annee }}</td>
+            {# Totaux par commercial (somme des 12 mois) #}
+            {% for ti in range(perf.team|length) %}
+            {% set colobj = namespace(v=0) %}{% set colreal = namespace(v=0) %}
+            {% for row in perf.rows %}{% set colobj.v = colobj.v + row.cells[ti].obj %}{% set colreal.v = colreal.v + row.cells[ti].real %}{% endfor %}
+            <td style="padding:8px;text-align:right;border-left:1px solid #dcebe7;color:#555">{{ fmt(colobj.v) }}</td>
+            <td style="padding:8px;text-align:right">{{ fmt(colreal.v) }}</td>
+            <td style="padding:8px;text-align:center;color:{{ pctcol((colreal.v / colobj.v * 100) if colobj.v else 0) }}">{% if colobj.v %}{{ '{:.0f}'.format(colreal.v / colobj.v * 100) }}%{% else %}—{% endif %}</td>
+            {% endfor %}
+            <td style="padding:8px;text-align:right;border-left:2px solid #1A7A6D">{{ fmt(perf.year_obj) }}</td>
+            <td style="padding:8px;text-align:right">{{ fmt(perf.year_ca) }}</td>
+            <td style="padding:8px;text-align:center;color:{{ pctcol(perf.year_pct) }}">{{ '{:.0f}'.format(perf.year_pct) }}%</td>
+        </tr>
+    </tfoot>
+</table>
+</div></div>
+
+{% if perf.has_autres %}
+<div style="font-size:11px;color:#888;margin-top:8px">ℹ️ Des ventes acceptées n'ont pas pu être rattachées à un commercial de la liste (nom différent). Elles sont incluses dans le total « Équipe ». Vérifiez que le nom du commercial sur les devis correspond à celui de l'<a href="/suivi-commercial/objectifs">équipe</a>.</div>
+{% endif %}
+<div style="font-size:11px;color:#999;margin-top:6px">CA réalisé = devis au statut « Accepté », rattachés au mois de leur validation. Objectifs définis dans « Équipe & objectifs ».</div>
+{% endif %}
+{% endblock %}

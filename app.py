@@ -54391,12 +54391,44 @@ def _commercial_team_list(conn):
     return [dict(r) for r in conn.execute(
         "SELECT * FROM commercial_team WHERE COALESCE(active,1)=1 ORDER BY ordre, id").fetchall()]
 
+def _ensure_commercial_obj_mois(conn):
+    """v264 : objectifs mensuels variables par commercial / année / mois (surcharges)."""
+    conn.execute("""CREATE TABLE IF NOT EXISTS commercial_objectif_mois (
+        team_id INTEGER NOT NULL,
+        annee INTEGER NOT NULL,
+        mois INTEGER NOT NULL,
+        objectif REAL DEFAULT 0,
+        PRIMARY KEY (team_id, annee, mois))""")
+    conn.commit()
+
+def _commercial_obj_matrix(conn, team, annee):
+    """Retourne {team_id: {mois: objectif}} pour l'année : surcharge mensuelle si définie,
+    sinon l'objectif mensuel de référence du commercial."""
+    _ensure_commercial_obj_mois(conn)
+    overrides = {}
+    try:
+        for r in conn.execute("SELECT team_id, mois, objectif FROM commercial_objectif_mois WHERE annee=?", (annee,)):
+            r = dict(r)
+            overrides.setdefault(r['team_id'], {})[int(r['mois'])] = _visa_num(r['objectif'])
+    except Exception:
+        pass
+    matrix = {}
+    for t in team:
+        base = _visa_num(t.get('objectif_mensuel'))
+        row = {}
+        ov = overrides.get(t['id'], {})
+        for m in range(1, 13):
+            row[m] = ov[m] if m in ov else base
+        matrix[t['id']] = row
+    return matrix
+
 def _commercial_perf(annee):
     """Matrice objectif vs CA réalisé par commercial et par mois pour l'année donnée.
     CA réalisé = devis au statut 'accepte' (montant total_ttc), attribué au commercial
     (contact_commercial) et au mois (date de signature, sinon émission, sinon création)."""
     conn = _gdb()
     team = _commercial_team_list(conn)
+    obj_matrix = _commercial_obj_matrix(conn, team, annee)   # v264 : objectifs mensuels variables
     users_map = {u['id']: u['full_name'] for u in conn.execute("SELECT id, full_name FROM users").fetchall()}
     won = [dict(r) for r in conn.execute(
         "SELECT contact_commercial, created_by, total_ttc, issue_date, created_at, signed_at "
@@ -54433,7 +54465,7 @@ def _commercial_perf(annee):
     for m in range(1, 13):
         cells = []; m_obj = 0; m_ca = 0
         for t in team:
-            obj = _visa_num(t.get('objectif_mensuel'))
+            obj = obj_matrix.get(t['id'], {}).get(m, _visa_num(t.get('objectif_mensuel')))
             real = ca[m].get(t['nom'], 0)
             cells.append({'nom': t['nom'], 'obj': obj, 'real': real,
                           'pct': (real / obj * 100 if obj else 0)})
@@ -54494,6 +54526,37 @@ def suivi_commercial_objectifs_delete(mid):
     conn.commit(); conn.close()
     flash("Membre supprimé.", "success")
     return redirect('/suivi-commercial/objectifs')
+
+@app.route('/suivi-commercial/objectifs-mensuels')
+@permission_required_any('proforma_edit', 'responsable_commercial', 'comptabilite', 'admin')
+def suivi_commercial_objectifs_mois():
+    """v264 : grille d'objectifs mensuels par commercial pour une année (modifiable)."""
+    try: annee = int(request.args.get('annee') or datetime.now().year)
+    except Exception: annee = datetime.now().year
+    conn = _gdb()
+    team = _commercial_team_list(conn)
+    matrix = _commercial_obj_matrix(conn, team, annee)
+    conn.close()
+    cur = datetime.now().year
+    return render_template('suivi_objectifs_mois.html', page='suivi_commercial',
+                           team=team, matrix=matrix, annee=annee, mois=_MOIS_FR, fmt=_visa_fmt,
+                           annees=list(range(cur + 1, cur - 4, -1)))
+
+@app.route('/suivi-commercial/objectifs-mensuels/save', methods=['POST'])
+@permission_required_any('proforma_edit', 'responsable_commercial', 'admin')
+def suivi_commercial_objectifs_mois_save():
+    try: annee = int(request.form.get('annee') or datetime.now().year)
+    except Exception: annee = datetime.now().year
+    conn = _gdb(); _ensure_commercial_obj_mois(conn); team = _commercial_team_list(conn)
+    for t in team:
+        for m in range(1, 13):
+            val = request.form.get('obj_%s_%s' % (t['id'], m))
+            if val is None: continue
+            conn.execute("INSERT OR REPLACE INTO commercial_objectif_mois (team_id, annee, mois, objectif) VALUES (?,?,?,?)",
+                         (t['id'], annee, m, _to_float(val, 0)))
+    conn.commit(); conn.close()
+    flash("Objectifs mensuels %s enregistrés." % annee, "success")
+    return redirect('/suivi-commercial/objectifs-mensuels?annee=%s' % annee)
 
 
 # ==================== SUIVI COMMERCIAL — MOTIFS DE REFUS + RAPPORTS PDF/EXCEL (v239) ====================

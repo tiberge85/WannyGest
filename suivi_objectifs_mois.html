@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}WannyGest — Objectifs mensuels{% endblock %}
+{% block content %}
+<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px">
+    <a href="/suivi-commercial/objectifs" class="btn btn-outline btn-sm">← Équipe & objectifs</a>
+    <h2 style="margin:0;font-size:17px;color:#1A7A6D">🎯 Objectifs mensuels</h2>
+    <form method="get" action="/suivi-commercial/objectifs-mensuels" style="margin-left:auto;display:flex;gap:6px;align-items:center">
+        <label style="font-size:12px;color:#666">Année</label>
+        <select name="annee" onchange="this.form.submit()" style="padding:6px 10px;border:1.5px solid #ddd;border-radius:6px">
+            {% for y in annees %}<option value="{{ y }}" {% if y == annee %}selected{% endif %}>{{ y }}</option>{% endfor %}
+        </select>
+    </form>
+    <a href="/suivi-commercial/performance?annee={{ annee }}" class="btn btn-outline btn-sm">📊 Tableau de bord</a>
+</div>
+
+<div style="background:#eef6f4;border:1px solid #cfe6e0;border-radius:10px;padding:10px 14px;font-size:12px;color:#36564f;margin-bottom:14px">
+    Fixez l'objectif de chaque commercial <strong>mois par mois</strong> pour {{ annee }}. Les cases sont pré-remplies avec l'objectif mensuel de référence —
+    modifiez librement un ou plusieurs mois. Le bouton « ⇒ toute l'année » recopie la valeur de janvier sur les 11 autres mois.
+</div>
+
+{% if not team %}
+<div style="background:#fff3cd;padding:14px;border-radius:10px">Aucun commercial défini. <a href="/suivi-commercial/objectifs">Définir l'équipe →</a></div>
+{% else %}
+<form method="post" action="/suivi-commercial/objectifs-mensuels/save">
+<input type="hidden" name="annee" value="{{ annee }}">
+<div class="card"><div class="card-body" style="padding:0;overflow-x:auto">
+<table style="width:100%;border-collapse:collapse;font-size:12px;min-width:900px">
+    <thead>
+        <tr style="background:#1A7A6D;color:#fff">
+            <th style="padding:8px 10px;text-align:left;position:sticky;left:0;background:#1A7A6D">Commercial</th>
+            {% for mo in mois %}<th style="padding:8px 6px;text-align:center;font-weight:600">{{ mo[:4] }}</th>{% endfor %}
+            <th style="padding:8px 6px;text-align:center"></th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for t in team %}
+        <tr id="rowc{{ t.id }}" style="border-bottom:1px solid #eee">
+            <td style="padding:6px 10px;font-weight:600;position:sticky;left:0;background:#fff;white-space:nowrap">{{ t.nom }}{% if t.role_label %}<div style="font-weight:400;font-size:10px;color:#888">{{ t.role_label }}</div>{% endif %}</td>
+            {% for m in range(1, 13) %}
+            <td style="padding:3px"><input type="number" name="obj_{{ t.id }}_{{ m }}" data-c="{{ t.id }}" data-m="{{ m }}"
+                       value="{{ (matrix[t.id][m] or 0)|int }}" min="0" step="100000"
+                       style="width:92px;padding:5px 6px;border:1px solid #ddd;border-radius:5px;text-align:right;font-size:11px"></td>
+            {% endfor %}
+            <td style="padding:3px;text-align:center"><button type="button" onclick="spread({{ t.id }})" title="Recopier janvier sur toute l'année" style="background:#eef6f4;border:1px solid #cfe6e0;color:#1A7A6D;border-radius:5px;padding:4px 7px;cursor:pointer;font-size:11px">⇒ année</button></td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+</div></div>
+<div style="display:flex;justify-content:flex-end;margin-top:14px">
+    <button type="submit" class="btn btn-primary" style="font-weight:700">💾 Enregistrer les objectifs {{ annee }}</button>
+</div>
+</form>
+
+<script>
+function spread(cid){
+  var jan = document.querySelector('input[name="obj_'+cid+'_1"]');
+  if(!jan) return;
+  var v = jan.value;
+  for(var m=2; m<=12; m++){
+    var el = document.querySelector('input[name="obj_'+cid+'_'+m+'"]');
+    if(el) el.value = v;
+  }
+}
+</script>
+{% endif %}
+{% endblock %}
