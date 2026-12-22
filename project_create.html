@@ -32,20 +32,23 @@
             <h3 style="margin:18px 0 10px;color:#1A7A6D;font-size:14px">👤 Client</h3>
             <div class="form-row">
                 <div class="form-group"><label>Client</label>
-                    <select name="client_id">
-                        <option value="">— Sélectionner un client —</option>
-                        {% for cl in clients %}<option value="{{ cl.id }}" {% if prefill.client_id and cl.id|string == prefill.client_id|string %}selected{% endif %}>{{ cl.name }}</option>{% endfor %}
-                    </select></div>
+                    <div class="ac-wrap">
+                        <input type="text" id="clientSearch" autocomplete="off" placeholder="🔍 Tapez pour rechercher un client…"
+                               value="{% if prefill.client_id %}{{ prefill.client_name or '' }}{% endif %}">
+                        <input type="hidden" name="client_id" id="clientId" value="{{ prefill.client_id or '' }}">
+                        <div id="clientSug" class="ac-sug"></div>
+                    </div></div>
                 <div class="form-group"><label>Ou nom du client (texte libre)</label>
                     <input type="text" name="client_name" value="{{ prefill.client_name or '' }}" placeholder="Si pas dans la liste"></div>
             </div>
-            
+
             <h3 style="margin:18px 0 10px;color:#1A7A6D;font-size:14px">📄 Devis rattaché (optionnel)</h3>
             <div class="form-group"><label>Devis</label>
-                <select name="devis_id">
-                    <option value="">— Aucun devis —</option>
-                    {% for d in devis_list %}<option value="{{ d.id }}">{{ d.reference }} — {{ d.client_name or '-' }} ({{ '{:,.0f}'.format(d.total_ttc or 0) }} F)</option>{% endfor %}
-                </select></div>
+                <div class="ac-wrap">
+                    <input type="text" id="devisSearch" autocomplete="off" placeholder="🔍 Tapez une référence ou un client…">
+                    <input type="hidden" name="devis_id" id="devisId" value="">
+                    <div id="devisSug" class="ac-sug"></div>
+                </div></div>
             
             <h3 style="margin:18px 0 10px;color:#1A7A6D;font-size:14px">💰 Montants</h3>
             <div class="form-row">
@@ -69,4 +72,76 @@
         </form>
     </div>
 </div>
+
+<style>
+.ac-wrap{position:relative}
+.ac-sug{position:absolute;left:0;right:0;top:100%;z-index:50;background:#fff;border:1.5px solid #cfe0db;border-top:none;border-radius:0 0 8px 8px;max-height:240px;overflow-y:auto;box-shadow:0 8px 18px rgba(0,0,0,0.12);display:none}
+.ac-sug.active{display:block}
+.ac-item{padding:8px 10px;font-size:13px;cursor:pointer;border-bottom:1px solid #f0f4f3}
+.ac-item:last-child{border-bottom:none}
+.ac-item:hover,.ac-item.sel{background:#eef6f4}
+.ac-item small{color:#888}
+.ac-empty{padding:8px 10px;font-size:12px;color:#999}
+</style>
+<script>
+(function(){
+  var CLIENTS = {{ clients|tojson }};
+  var DEVIS = {{ devis_list|tojson }};
+  function fmt(n){ try{ return (Math.round(n||0)).toLocaleString('fr-FR').replace(/\u202f/g,' '); }catch(e){ return n; } }
+  function norm(s){ return (s||'').toString().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,''); }
+
+  function attach(inputId, sugId, hiddenId, data, labelFn, subFn, matchFn, onPick){
+    var inp=document.getElementById(inputId), sug=document.getElementById(sugId), hid=document.getElementById(hiddenId);
+    if(!inp) return;
+    var items=[], sel=-1;
+    function close(){ sug.classList.remove('active'); sug.innerHTML=''; sel=-1; }
+    function render(list){
+      items=list;
+      if(!list.length){ sug.innerHTML='<div class="ac-empty">Aucun résultat</div>'; sug.classList.add('active'); return; }
+      sug.innerHTML=list.map(function(d,i){
+        var s=subFn?subFn(d):''; 
+        return '<div class="ac-item" data-i="'+i+'">'+labelFn(d)+(s?' <small>'+s+'</small>':'')+'</div>';
+      }).join('');
+      sug.classList.add('active'); sel=-1;
+      Array.prototype.forEach.call(sug.querySelectorAll('.ac-item'), function(el){
+        el.addEventListener('mousedown', function(e){ e.preventDefault(); pick(items[+el.getAttribute('data-i')]); });
+      });
+    }
+    function pick(d){ hid.value=d.id; inp.value=labelFn(d); close(); if(onPick) onPick(d); }
+    function search(){
+      hid.value='';
+      var q=norm(inp.value);
+      if(!q){ close(); return; }
+      var res=data.filter(function(d){ return matchFn(d,q); }).slice(0,30);
+      render(res);
+    }
+    inp.addEventListener('input', search);
+    inp.addEventListener('focus', function(){ if(inp.value.trim()) search(); });
+    inp.addEventListener('keydown', function(e){
+      var els=sug.querySelectorAll('.ac-item'); if(!sug.classList.contains('active')||!els.length) return;
+      if(e.key==='ArrowDown'){ e.preventDefault(); sel=Math.min(sel+1,els.length-1); }
+      else if(e.key==='ArrowUp'){ e.preventDefault(); sel=Math.max(sel-1,0); }
+      else if(e.key==='Enter'){ if(sel>=0){ e.preventDefault(); pick(items[sel]); } return; }
+      else return;
+      els.forEach(function(el,i){ el.classList.toggle('sel',i===sel); });
+      if(els[sel]) els[sel].scrollIntoView({block:'nearest'});
+    });
+    document.addEventListener('click', function(e){ if(!inp.parentNode.contains(e.target)) close(); });
+  }
+
+  attach('clientSearch','clientSug','clientId', CLIENTS,
+    function(c){ return c.name; }, null,
+    function(c,q){ return norm(c.name).indexOf(q)>-1; }, null);
+
+  attach('devisSearch','devisSug','devisId', DEVIS,
+    function(d){ return d.reference + ' — ' + (d.client_name||'-'); },
+    function(d){ return '(' + fmt(d.total_ttc||0) + ' F)'; },
+    function(d,q){ return norm(d.reference).indexOf(q)>-1 || norm(d.client_name).indexOf(q)>-1; },
+    function(d){
+      // Pré-remplir le montant total si vide/0
+      var t=document.getElementsByName('total_amount')[0];
+      if(t && (!t.value || parseFloat(t.value)===0) && d.total_ttc){ t.value=Math.round(d.total_ttc); }
+    });
+})();
+</script>
 {% endblock %}
