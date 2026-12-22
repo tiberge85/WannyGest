@@ -436,6 +436,7 @@
                     {# v88 : Lien Roadmap visible également ici pour les gestionnaires de projet #}
                     <a href="/projects" class="{% if page == 'projects' %}active{% endif %}" style="position:relative">🗺️ Roadmap projets{% if my_projects_action_required and my_projects_action_required > 0 %} <span style="background:#e8672a;color:#fff;padding:1px 7px;border-radius:10px;font-size:9px;font-weight:700;margin-left:4px">{{ my_projects_action_required }}</span>{% endif %}</a>
                     <a href="/fiches-materiel" class="{% if page == 'fiche_materiel' %}active{% endif %}">📦 Fiches Matériel</a>
+                    <a href="/bons" class="{% if page == 'bons' %}active{% endif %}">📋 Bons (entretien, dépannage, livraison…)</a>
                     <a href="/resp-projet/projets" class="{% if page == 'resp_projets' %}active{% endif %}">📁 Projets (anc.)</a>
                     <a href="/kanban" class="{% if page == 'kanban' %}active{% endif %}">📋 Tâches (Kanban)</a>
                     <a href="/resp-projet/planning" class="{% if page == 'resp_planning' %}active{% endif %}">📅 Planning</a>
@@ -739,6 +740,7 @@
                     <a href="/interventions/tech" class="{% if page == 'interventions_tech' %}active{% endif %}" style="position:relative">🔧 Mes interventions{% if my_interventions_count and my_interventions_count > 0 %} <span style="background:#e8672a;color:#fff;padding:1px 7px;border-radius:10px;font-size:9px;font-weight:700;margin-left:4px">{{ my_interventions_count }}</span>{% endif %}</a>
                     <a href="/centre-technique/mes-interventions" class="{% if page == 'tech_my_interventions' %}active{% endif %}">📜 Historique &amp; filtres</a>
                     <a href="/interventions/programme" class="{% if page == 'programme_jour' %}active{% endif %}">📋 Programme du jour</a>
+                    <a href="/bons" class="{% if page == 'bons' %}active{% endif %}">📋 Bons (entretien, dépannage, livraison…)</a>
                     <a href="/visites" class="{% if page == 'visites' %}active{% endif %}">📋 Rapports de visite</a>
                     <a href="/centre-technique" class="{% if page == 'tech_center' %}active{% endif %}">🏗️ Équipements clients</a>
                     <a href="/installations" class="{% if page == 'installations' %}active{% endif %}">🗺️ Cartographie</a>
