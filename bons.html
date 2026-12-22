@@ -9,6 +9,11 @@
   <label style="font-size:11px;color:#666;font-weight:600">{{ label }}</label>
   {% if typ == 'date' %}
   <input type="date" name="h_{{ key }}" value="{{ (bon.header[key] if bon and bon.header else '') or (today if key=='date_bon' else '') }}" style="width:100%;padding:8px 10px;border:1.5px solid #ddd;border-radius:6px">
+  {% elif typ == 'select' %}
+  <select name="h_{{ key }}" style="width:100%;padding:8px 10px;border:1.5px solid #ddd;border-radius:6px;background:#fff">
+    <option value="">— choisir —</option>
+    {% for opt in f[3] %}<option value="{{ opt }}" {% if bon and bon.header and bon.header[key] == opt %}selected{% endif %}>{{ opt }}</option>{% endfor %}
+  </select>
   {% else %}
   <input type="text" name="h_{{ key }}" value="{{ bon.header[key] if bon and bon.header else '' }}"
          {% if key in ('societe','code_client','nom','client') %}class="bon-client-auto" autocomplete="off"{% endif %}
@@ -156,15 +161,20 @@ if(BON_COLS.length && bonLineCount === 0){ bonAddLine(); bonAddLine(); }
     <input type="text" name="q" value="{{ f_q }}" placeholder="🔍 N°, client…" style="padding:7px 10px;border:1.5px solid #ddd;border-radius:6px;flex:1;min-width:160px">
     <button class="btn btn-sm btn-primary">Filtrer</button>
 </form>
+{% if not groups %}
+<div class="card"><div class="card-body" style="text-align:center;color:#999;padding:22px">Aucun bon. Créez-en un avec les boutons ci-dessus.</div></div>
+{% endif %}
+{% for mois, items in groups %}
+<div style="margin:16px 0 6px;font-weight:800;color:#1a3a36;font-size:13px;border-bottom:2px solid #1A7A6D;padding-bottom:4px">📅 {{ mois }} <span style="color:#888;font-weight:500">({{ items|length }})</span></div>
 <div class="card"><div class="card-body" style="padding:0;overflow-x:auto">
 <table style="width:100%;border-collapse:collapse;font-size:13px">
-    <thead><tr style="background:#f4f6f5;color:#1a3a36;border-bottom:2px solid #1A7A6D">
-        <th style="padding:9px 10px;text-align:left">N°</th><th style="padding:9px 10px;text-align:left">Type</th>
-        <th style="padding:9px 10px;text-align:left">Client / société</th><th style="padding:9px 10px;text-align:left">Date</th>
-        <th style="padding:9px 10px;text-align:center">Statut</th><th style="padding:9px 10px;text-align:center">Actions</th>
+    <thead><tr style="background:#f4f6f5;color:#1a3a36;border-bottom:1px solid #d7e0dd">
+        <th style="padding:8px 10px;text-align:left">N°</th><th style="padding:8px 10px;text-align:left">Type</th>
+        <th style="padding:8px 10px;text-align:left">Client / société</th><th style="padding:8px 10px;text-align:left">Date</th>
+        <th style="padding:8px 10px;text-align:center">Statut</th><th style="padding:8px 10px;text-align:center">Actions</th>
     </tr></thead>
     <tbody>
-        {% for b in bons %}
+        {% for b in items %}
         <tr style="border-bottom:1px solid #eef0ef">
             <td style="padding:8px 10px;font-weight:700"><a href="/bons/{{ b.id }}" style="color:#1A7A6D;text-decoration:none">{{ b.numero }}</a></td>
             <td style="padding:8px 10px">{{ b.type_icon }} {{ b.type_label }}</td>
@@ -173,15 +183,15 @@ if(BON_COLS.length && bonLineCount === 0){ bonAddLine(); bonAddLine(); }
             <td style="padding:8px 10px;text-align:center"><span style="background:{{ b.statut_color }};color:#fff;padding:2px 9px;border-radius:10px;font-size:11px">{{ b.statut_label }}</span></td>
             <td style="padding:8px 10px;text-align:center;white-space:nowrap">
                 <a href="/bons/{{ b.id }}" class="btn btn-sm btn-outline" style="font-size:11px;padding:2px 7px" title="Ouvrir">👁️</a>
+                <a href="/bons/{{ b.id }}/pdf?inline=1" target="_blank" class="btn btn-sm btn-outline" style="font-size:11px;padding:2px 7px" title="Prévisualiser">🔍</a>
                 <a href="/bons/{{ b.id }}/pdf" class="btn btn-sm btn-outline" style="font-size:11px;padding:2px 7px" title="PDF">📥</a>
             </td>
         </tr>
-        {% else %}
-        <tr><td colspan="6" style="padding:20px;text-align:center;color:#999">Aucun bon. Créez-en un avec les boutons ci-dessus.</td></tr>
         {% endfor %}
     </tbody>
 </table>
 </div></div>
+{% endfor %}
 {% endif %}
 
 {# ============ NOUVEAU ============ #}
@@ -224,6 +234,7 @@ if(BON_COLS.length && bonLineCount === 0){ bonAddLine(); bonAddLine(); }
     <h2 style="margin:0;font-size:17px;color:#1A7A6D">{{ spec.icon }} {{ spec.label }} — {{ bon.numero }}</h2>
     <span style="background:{{ bon.statut_color }};color:#fff;padding:3px 10px;border-radius:10px;font-size:12px">{{ bon.statut_label }}</span>
     <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">
+        <a href="/bons/{{ bon.id }}/pdf?inline=1" target="_blank" class="btn btn-sm btn-outline" style="border-color:#1A7A6D;color:#1A7A6D">🔍 Prévisualiser</a>
         <a href="/bons/{{ bon.id }}/pdf" class="btn btn-sm btn-primary">📥 PDF</a>
         {% if not locked %}
         <form method="post" action="/bons/{{ bon.id }}/cloturer" style="display:inline"><button class="btn btn-sm" style="background:#455a64;color:#fff" onclick="return confirm('Clôturer ce bon ?')">🔒 Clôturer</button></form>
