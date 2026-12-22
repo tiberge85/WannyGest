@@ -1,6 +1,7 @@
 {% extends "base.html" %}{% block title %}WannyGest - Modifier facture{% endblock %}{% block content %}
 <div class="page-header"><h1>✏️ Modifier — {{ inv.reference }}</h1><a href="/comptabilite/facture/view/{{ inv.id }}" class="btn btn-outline btn-sm">← Retour</a></div>
 <div class="card" style="max-width:800px"><div class="card-body"><form method="post">
+    <input type="hidden" name="has_items_editor" value="1">
     <div class="form-row">
         <div class="form-group"><label>Client</label>
             <input type="text" id="cliSearch" onkeyup="filterCli()" placeholder="🔍 Rechercher un client..." style="width:100%;padding:7px;border:1.5px solid #1A7A6D;border-radius:6px;margin-bottom:5px;font-size:13px">

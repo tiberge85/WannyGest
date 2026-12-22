@@ -11355,18 +11355,32 @@ def invoice_edit(fid):
     inv = conn.execute("SELECT * FROM invoices WHERE id=?", (fid,)).fetchone()
     if not inv: flash("Non trouvée","error"); return redirect(url_for('comptabilite_page'))
     if request.method == 'POST':
-        # v215 : lignes d'articles modifiables (comme la création). HT recalculé depuis les lignes.
-        import json as _json215
-        _items = []; _i = 1
-        while request.form.get(f'item_{_i}_designation'):
-            _q = int(request.form.get(f'item_{_i}_qty', 1) or 1)
-            _p = float(request.form.get(f'item_{_i}_prix', 0) or 0)
-            _items.append({'num': _i, 'designation': request.form.get(f'item_{_i}_designation',''),
-                           'detail': request.form.get(f'item_{_i}_detail',''), 'qty': _q, 'prix': _p, 'remise': 0})
-            _i += 1
+        # v215/v272 : lignes d'articles modifiables. Parsing TOLÉRANT AUX TROUS (une ligne
+        # supprimée au milieu/début laissait un trou → l'ancienne boucle s'arrêtait et les
+        # suppressions ne prenaient pas). HT recalculé depuis les lignes.
+        import json as _json215, re as _re215
+        _idxs = set()
+        for _k in request.form.keys():
+            _m = _re215.match(r'item_(\d+)_(?:designation|detail|qty|prix)$', _k)
+            if _m: _idxs.add(int(_m.group(1)))
+        _items = []
+        for _i in sorted(_idxs):
+            _des = (request.form.get(f'item_{_i}_designation') or '').strip()
+            _det = (request.form.get(f'item_{_i}_detail') or '').strip()
+            try: _q = int(round(float((request.form.get(f'item_{_i}_qty') or '1').replace(',', '.') or 1)))
+            except Exception: _q = 1
+            try: _p = float((request.form.get(f'item_{_i}_prix') or '0').replace('\xa0', '').replace(' ', '').replace(',', '.') or 0)
+            except Exception: _p = 0
+            if not _des and not _det and _p == 0:
+                continue
+            _items.append({'num': len(_items) + 1, 'designation': _des, 'detail': _det,
+                           'qty': _q or 1, 'prix': _p, 'remise': 0})
+        _had_editor = (request.form.get('has_items_editor') == '1') or bool(_idxs)
         total_ht = float(request.form.get('total_ht',0) or 0)
         if _items:
             total_ht = sum(it['qty'] * it['prix'] for it in _items)
+        elif _had_editor:
+            total_ht = float(request.form.get('total_ht', 0) or 0)
         # TVA robuste côté serveur (si le champ calculé n'est pas transmis)
         _tva_active = request.form.get('tva_active') in ('1','true','on','yes')
         _tva_rate = float(request.form.get('tva_rate', 18) or 18)
@@ -11387,7 +11401,9 @@ def invoice_edit(fid):
              amount, total_ht, tva, total_ttc,
              request.form.get('description',''), request.form.get('due_date',''),
              request.form.get('payment_method',''), request.form.get('notes',''), fid))
-        if _items:
+        # v272 : l'éditeur de lignes fait foi → on enregistre TOUJOURS (même vide) pour que
+        # les suppressions persistent au lieu que l'ancienne ligne « revienne ».
+        if _had_editor:
             try: conn.execute("UPDATE invoices SET items_json=? WHERE id=?", (_json215.dumps(_items), fid))
             except: pass
         conn.commit(); conn.close()
