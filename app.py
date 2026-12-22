@@ -56686,10 +56686,125 @@ def project_link_devis(pid):
         sets.append("client_name=CASE WHEN COALESCE(client_name,'')='' THEN ? ELSE client_name END"); params.append(d['client_name'])
     params.append(pid)
     conn.execute(f"UPDATE wf_projects SET {', '.join(sets)} WHERE id=?", params)
+    # v273b : la liste matériel à cocher doit se baser sur le devis → import des lignes
+    try:
+        nb_imp = _import_devis_materials(conn, pid, int(devis_id))
+    except Exception as _e:
+        nb_imp = 0
+        print(f"[v273b] import devis materials err: {_e}", flush=True)
     conn.commit(); conn.close()
-    _project_log(pid, 'devis_link', None, None, f"Devis {d.get('reference')} rattaché au projet")
-    flash(f"✅ Devis {d.get('reference')} rattaché au projet.", "success")
+    _project_log(pid, 'devis_link', None, None,
+                 f"Devis {d.get('reference')} rattaché au projet"
+                 + (f" — {nb_imp} ligne(s) matériel importée(s)" if nb_imp else ""))
+    msg = f"✅ Devis {d.get('reference')} rattaché au projet."
+    if nb_imp:
+        msg += f" {nb_imp} ligne(s) de matériel importée(s) depuis le devis."
+    flash(msg, "success")
     return redirect(f'/projects/{pid}')
+
+
+@app.route('/projects/<int:pid>/material/import-devis', methods=['POST'])
+@project_access_required
+def project_material_import_devis(pid):
+    """v273b : (ré)importe les lignes du devis rattaché dans la liste matériel du projet.
+    Utile pour les projets déjà liés à un devis dont la liste matériel était vide."""
+    conn = _gdb()
+    proj = conn.execute("SELECT devis_id, devis_reference FROM wf_projects WHERE id=?", (pid,)).fetchone()
+    if not proj:
+        conn.close()
+        flash("Projet introuvable", "error")
+        return redirect('/projects')
+    proj = dict(proj)
+    if not proj.get('devis_id'):
+        conn.close()
+        flash("⛔ Aucun devis rattaché à ce projet — rattachez d'abord un devis.", "error")
+        return redirect(f'/projects/{pid}')
+    try:
+        nb = _import_devis_materials(conn, pid, int(proj['devis_id']))
+    except Exception as _e:
+        nb = 0
+        print(f"[v273b] import-devis route err: {_e}", flush=True)
+    conn.commit(); conn.close()
+    _project_log(pid, 'material_import_devis', None, None,
+                 f"Import des lignes du devis {proj.get('devis_reference')} ({nb} ligne(s))")
+    if nb:
+        flash(f"✅ {nb} ligne(s) de matériel importée(s) depuis le devis {proj.get('devis_reference')}.", "success")
+    else:
+        flash("Aucune nouvelle ligne à importer (déjà à jour ou devis sans lignes).", "info")
+    return redirect(f'/projects/{pid}')
+
+
+def _import_devis_materials(conn, pid, devis_id):
+    """v273b : importe les lignes d'un devis dans la liste matériel du projet (wf_project_materials).
+    La liste à cocher par les Moyens généraux se base ainsi sur le devis. On tente de rattacher
+    chaque ligne au catalogue (mg_stock_articles) par référence puis désignation, pour calculer
+    le stock disponible. Idempotent : on n'ajoute pas une désignation déjà présente."""
+    if not devis_id:
+        return 0
+    dv = conn.execute("SELECT items_json FROM devis WHERE id=?", (devis_id,)).fetchone()
+    if not dv:
+        return 0
+    try:
+        items = json.loads(dv['items_json'] or '[]')
+    except Exception:
+        items = []
+    if not isinstance(items, list):
+        return 0
+    # Désignations déjà présentes (pour éviter les doublons)
+    existing = set()
+    for r in conn.execute("SELECT material_name FROM wf_project_materials WHERE project_id=?", (pid,)).fetchall():
+        existing.add((r['material_name'] or '').strip().upper())
+    added = 0
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        desig = (it.get('designation') or it.get('name') or '').strip()
+        if not desig:
+            continue
+        if desig.upper() in existing:
+            continue
+        try:
+            qte = float(it.get('qty', it.get('quantity', 1)) or 1)
+        except Exception:
+            qte = 1
+        if qte <= 0:
+            qte = 1
+        ref = (it.get('reference') or it.get('ref') or '').strip()
+        unite = (it.get('unite') or it.get('unit') or '').strip()
+        # Rattachement catalogue : par référence, sinon par désignation
+        art = None
+        try:
+            if ref:
+                art = conn.execute("""SELECT id, unite, prix_unitaire,
+                        COALESCE(stock_initial,0)
+                          + COALESCE((SELECT SUM(quantite) FROM mg_stock_entries WHERE article_id=mg_stock_articles.id),0)
+                          - COALESCE((SELECT SUM(quantite) FROM mg_stock_exits WHERE article_id=mg_stock_articles.id),0) AS stock_actuel
+                        FROM mg_stock_articles WHERE UPPER(TRIM(reference))=UPPER(?) LIMIT 1""", (ref,)).fetchone()
+            if not art:
+                art = conn.execute("""SELECT id, unite, prix_unitaire,
+                        COALESCE(stock_initial,0)
+                          + COALESCE((SELECT SUM(quantite) FROM mg_stock_entries WHERE article_id=mg_stock_articles.id),0)
+                          - COALESCE((SELECT SUM(quantite) FROM mg_stock_exits WHERE article_id=mg_stock_articles.id),0) AS stock_actuel
+                        FROM mg_stock_articles WHERE UPPER(TRIM(designation))=UPPER(?) LIMIT 1""", (desig,)).fetchone()
+        except Exception:
+            art = None
+        mg_id = None
+        available = 0
+        if art:
+            art = dict(art)
+            mg_id = art['id']
+            if not unite:
+                unite = art.get('unite') or ''
+            available = 1 if (art.get('stock_actuel') or 0) >= qte else 0
+        if not unite:
+            unite = 'unité'
+        conn.execute("""INSERT INTO wf_project_materials
+            (project_id, material_name, quantity, unite, mg_equipement_id, available, reserved, notes)
+            VALUES (?,?,?,?,?,?,0,?)""",
+            (pid, desig, qte, unite, mg_id, available, 'Importé du devis'))
+        existing.add(desig.upper())
+        added += 1
+    return added
 
 
 def _fm_sync_from_materials(conn, pid, avail_ids):
