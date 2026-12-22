@@ -272,14 +272,22 @@
   </div>
 </div>
 
+{% set can_dispo = ('project_material' in permissions) and project.status not in ('cloture',) %}
 <div class="card" style="margin-bottom:14px">
     <div class="card-header"><h3 style="margin:0;font-size:14px">📦 Matériel ({{ project.materials|length }})</h3>
         {% if project.status not in ('cloture',) %}<button class="btn btn-outline btn-sm" onclick="document.getElementById('addMatM').classList.add('active')">+ Ajouter</button>{% endif %}
     </div>
     <div class="card-body" style="padding:0">
+    {% if can_dispo and project.materials %}
+    <div style="background:#eef6f4;border-bottom:1px solid #d5e8e4;padding:8px 10px;font-size:11px;color:#1A7A6D">
+        🏷️ <b>Moyens généraux</b> : cochez le matériel disponible en stock, puis « Générer la fiche matériel » — la fiche sera créée/pré-remplie automatiquement.
+    </div>
+    {% endif %}
     {% if project.materials %}
+    {% if can_dispo %}<form method="post" action="/projects/{{ project.id }}/material/availability">{% endif %}
     <table style="width:100%">
         <thead><tr style="background:#f8faf9">
+            {% if can_dispo %}<th style="font-size:11px;text-align:center;width:70px">Dispo.</th>{% endif %}
             <th style="padding:8px;text-align:left;font-size:11px">Désignation</th>
             <th style="font-size:11px;text-align:center">Qté demandée</th>
             <th style="font-size:11px;text-align:center">Stock dispo</th>
@@ -290,6 +298,7 @@
         <tbody>
         {% for m in project.materials %}
         <tr style="border-bottom:1px solid #eee">
+            {% if can_dispo %}<td style="text-align:center"><input type="checkbox" name="avail_{{ m.id }}" value="1" style="width:17px;height:17px"{% if m.reserved or m.available %} checked{% endif %}></td>{% endif %}
             <td style="padding:8px">{{ m.material_name }}{% if m.notes %}<br><span style="font-size:10px;color:#888">{{ m.notes }}</span>{% endif %}</td>
             <td style="text-align:center;font-size:12px;font-weight:700">{{ m.quantity }} {{ m.unite or 'u' }}</td>
             <td style="text-align:center;font-size:12px">
@@ -316,6 +325,12 @@
         {% endfor %}
         </tbody>
     </table>
+    {% if can_dispo %}
+    <div style="padding:10px;text-align:right;border-top:1px solid #eee">
+        <button type="submit" class="btn btn-sm" style="background:#1A7A6D;color:#fff;font-weight:600">✅ Enregistrer la disponibilité & générer la fiche matériel</button>
+    </div>
+    </form>
+    {% endif %}
     {% else %}
     <p style="text-align:center;color:#999;padding:18px;font-size:12px">Aucun matériel défini</p>
     {% endif %}
@@ -375,7 +390,31 @@
         <tr><td style="padding:4px 0;color:#888">Référence</td><td style="font-weight:700">{{ project.reference }}</td></tr>
         <tr><td style="padding:4px 0;color:#888">Client</td><td>{{ project.client_name or '-' }}</td></tr>
         {% if full_view %}
-        <tr><td style="padding:4px 0;color:#888">Devis</td><td>{{ project.devis_reference or '-' }}</td></tr>
+        <tr><td style="padding:4px 0;color:#888;vertical-align:top">Devis</td><td>
+            {% if project.devis_reference %}
+                📄 {{ project.devis_reference }}
+                {% if project.devis_id %}<a href="/devis/{{ project.devis_id }}" style="font-size:10px;margin-left:4px">voir</a>{% endif %}
+                {% if 'project_material' in permissions or user_role in ('admin','dg','directeur','coordinateur','commercial') %}
+                <button type="button" onclick="document.getElementById('linkDevisBox').style.display='block';this.style.display='none'" style="margin-left:6px;font-size:10px;background:none;border:none;color:#1976d2;cursor:pointer;text-decoration:underline">changer</button>
+                {% endif %}
+            {% else %}
+                <span style="color:#c53030;font-weight:600">Non rattaché</span>
+            {% endif %}
+            {% if 'project_material' in permissions or user_role in ('admin','dg','directeur','coordinateur','commercial') %}
+            <div id="linkDevisBox" style="{% if project.devis_reference %}display:none;{% endif %}margin-top:6px">
+                <form method="post" action="/projects/{{ project.id }}/link-devis" style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">
+                    <select name="devis_id" style="font-size:11px;padding:4px;max-width:210px">
+                        <option value="">— Choisir un devis —</option>
+                        {% for d in devis_available %}
+                        <option value="{{ d.id }}"{% if d.id == project.devis_id %} selected{% endif %}>{{ d.reference }}{% if d.client_name %} · {{ d.client_name }}{% endif %}{% if d.total_ttc %} · {{ '{:,.0f}'.format(d.total_ttc).replace(',', ' ') }} F{% endif %}</option>
+                        {% endfor %}
+                    </select>
+                    <button type="submit" class="btn btn-sm" style="background:#1A7A6D;color:#fff;font-size:10px">Rattacher</button>
+                </form>
+                {% if not devis_available %}<div style="font-size:10px;color:#999;margin-top:3px">Aucun devis disponible (tous déjà rattachés).</div>{% endif %}
+            </div>
+            {% endif %}
+        </td></tr>
         <tr><td style="padding:4px 0;color:#888">Total</td><td><strong>{{ '{:,.0f}'.format(project.total_amount or 0) }} F</strong></td></tr>
         <tr><td style="padding:4px 0;color:#888">Acompte</td><td>{{ '{:,.0f}'.format(project.acompte_amount or 0) }} F</td></tr>
         <tr><td style="padding:4px 0;color:#888">Solde</td><td>{{ '{:,.0f}'.format(project.solde_amount or 0) }} F</td></tr>

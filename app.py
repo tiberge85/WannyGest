@@ -30867,19 +30867,29 @@ def project_detail(pid):
             (pid,)).fetchone()
         if sr: source_report = dict(sr)
     except: pass
-    
+
+    # v273 : devis rattachables (non déjà liés à un autre projet) — pour le rattachement a posteriori
+    devis_available = []
+    try:
+        devis_available = [dict(r) for r in conn.execute(
+            "SELECT id, reference, client_name, total_ttc, status FROM devis "
+            "WHERE id NOT IN (SELECT devis_id FROM wf_projects WHERE devis_id IS NOT NULL) "
+            "ORDER BY created_at DESC LIMIT 200").fetchall()]
+    except Exception:
+        devis_available = []
+
     conn.close()
-    
+
     # v132 : Visibilité limitée des infos sensibles pour certains rôles
     user = get_user_by_id(session['user_id']) if session.get('user_id') else None
     user_role = user['role'] if user else None
     full_view = can_view_full_project(user_role)
-    
+
     return render_template('project_detail.html', page='projects',
         project=p, steps=PROJECT_STEPS, status_info=PROJECT_STATUS_INFO,
         available_techs=available_techs, mg_equips=mg_equips,
         full_view=full_view, user_role=user_role,
-        source_report=source_report)
+        source_report=source_report, devis_available=devis_available)
 
 
 @app.route('/projects/<int:pid>/rollback', methods=['POST'])
@@ -56615,3 +56625,133 @@ def bons_pdf(bid):
     _inline = request.args.get('inline') in ('1', 'true', 'yes')
     return send_file(out, as_attachment=(not _inline),
                      download_name="%s.pdf" % (bon.get('numero') or ('bon_%d' % bid)))
+
+
+# ==================== v273 : RATTACHEMENT DEVIS + DISPONIBILITÉ MATÉRIEL → FICHE AUTO ====================
+# Deux besoins remontés sur la roadmap projet :
+#  1) Un projet créé manuellement (ou depuis une remontée) n'a pas de devis rattaché
+#     (devis_id NULL) → la fiche "Devis" affiche "-". On permet de le rattacher a posteriori.
+#  2) Les Moyens généraux doivent pouvoir cocher, sur la liste matériel du projet, ce qui est
+#     physiquement disponible → génération/pré-remplissage automatique de la fiche matériel.
+
+@app.route('/projects/<int:pid>/link-devis', methods=['POST'])
+@project_access_required
+def project_link_devis(pid):
+    """v273 : rattache un devis existant à un projet (ou le détache si devis_id vide)."""
+    conn = _gdb()
+    proj = conn.execute("SELECT id, reference, total_amount, acompte_amount FROM wf_projects WHERE id=?", (pid,)).fetchone()
+    if not proj:
+        conn.close()
+        flash("Projet introuvable", "error")
+        return redirect('/projects')
+    proj = dict(proj)
+    devis_id = (request.form.get('devis_id') or '').strip()
+
+    # Détachement explicite
+    if not devis_id:
+        conn.execute("UPDATE wf_projects SET devis_id=NULL, devis_reference='' WHERE id=?", (pid,))
+        conn.commit(); conn.close()
+        _project_log(pid, 'devis_detach', None, None, "Devis détaché du projet")
+        flash("Devis détaché du projet", "success")
+        return redirect(f'/projects/{pid}')
+
+    d = conn.execute("SELECT id, reference, total_ttc, total_ht, client_id, client_name FROM devis WHERE id=?",
+                     (devis_id,)).fetchone()
+    if not d:
+        conn.close()
+        flash("Devis introuvable", "error")
+        return redirect(f'/projects/{pid}')
+    d = dict(d)
+
+    # Empêcher le rattachement d'un devis déjà lié à un AUTRE projet
+    other = conn.execute("SELECT id, reference FROM wf_projects WHERE devis_id=? AND id<>?",
+                         (devis_id, pid)).fetchone()
+    if other:
+        conn.close()
+        flash(f"⛔ Ce devis est déjà rattaché au projet {other['reference']}.", "error")
+        return redirect(f'/projects/{pid}')
+
+    # Mise à jour du projet ; si montant projet absent/0, on reprend le total du devis
+    new_total = proj.get('total_amount') or 0
+    sets = ["devis_id=?", "devis_reference=?"]
+    params = [int(devis_id), d.get('reference') or '']
+    if not new_total:
+        new_total = d.get('total_ttc') or d.get('total_ht') or 0
+        sets.append("total_amount=?"); params.append(float(new_total))
+        sets.append("solde_amount=?"); params.append(float(new_total) - float(proj.get('acompte_amount') or 0))
+    # Compléter le client si absent
+    if d.get('client_id'):
+        sets.append("client_id=COALESCE(client_id, ?)"); params.append(d['client_id'])
+    if d.get('client_name'):
+        sets.append("client_name=CASE WHEN COALESCE(client_name,'')='' THEN ? ELSE client_name END"); params.append(d['client_name'])
+    params.append(pid)
+    conn.execute(f"UPDATE wf_projects SET {', '.join(sets)} WHERE id=?", params)
+    conn.commit(); conn.close()
+    _project_log(pid, 'devis_link', None, None, f"Devis {d.get('reference')} rattaché au projet")
+    flash(f"✅ Devis {d.get('reference')} rattaché au projet.", "success")
+    return redirect(f'/projects/{pid}')
+
+
+def _fm_sync_from_materials(conn, pid, avail_ids):
+    """v273 : crée (si besoin) la fiche matériel du projet et (re)construit ses lignes à partir
+    de la liste matériel du projet. Les matériels cochés « disponibles » sont pré-remis
+    (qte_remise = qté demandée). On ne touche pas une fiche déjà engagée (remise/recu/cloture)."""
+    _ensure_fiche_materiel(conn)
+    fid = _fm_autocreate(conn, pid)  # crée un brouillon si aucune fiche
+    if not fid:
+        return None, None
+    frow = conn.execute("SELECT id, status FROM fiche_materiel WHERE id=?", (fid,)).fetchone()
+    status = frow['status'] if frow else 'brouillon'
+    if status not in ('brouillon', None, ''):
+        # Fiche déjà engagée : on ne reconstruit pas les lignes (préserve les signatures/suivi)
+        return fid, status
+    mats = [dict(r) for r in conn.execute(
+        "SELECT id, material_name, quantity, reference FROM wf_project_materials WHERE project_id=? ORDER BY id",
+        (pid,)).fetchall()]
+    conn.execute("DELETE FROM fiche_materiel_lignes WHERE fiche_id=?", (fid,))
+    for i, m in enumerate(mats):
+        qn = m.get('quantity') or 0
+        remis = qn if m['id'] in avail_ids else 0
+        manq = (qn or 0) - (remis or 0)
+        try:
+            _ref = _fm_catalog_ref(conn, m.get('material_name') or '')
+        except Exception:
+            _ref = m.get('reference') or ''
+        conn.execute("""INSERT INTO fiche_materiel_lignes
+            (fiche_id, designation, reference, qte_necessaire, qte_remise, qte_manquante, observation, sort_order)
+            VALUES (?,?,?,?,?,?,?,?)""",
+            (fid, m.get('material_name') or '', _ref or '', qn, remis, manq, '', i))
+    return fid, status
+
+
+@app.route('/projects/<int:pid>/material/availability', methods=['POST'])
+@project_access_required
+def project_material_availability(pid):
+    """v273 : les Moyens généraux cochent le matériel disponible → MAJ des états + (re)génération
+    de la fiche matériel pré-remplie à partir de la liste matériel du projet."""
+    conn = _gdb()
+    proj = conn.execute("SELECT id FROM wf_projects WHERE id=?", (pid,)).fetchone()
+    if not proj:
+        conn.close()
+        flash("Projet introuvable", "error")
+        return redirect('/projects')
+    mats = [dict(r) for r in conn.execute(
+        "SELECT id FROM wf_project_materials WHERE project_id=?", (pid,)).fetchall()]
+    avail_ids = set()
+    for m in mats:
+        checked = request.form.get(f"avail_{m['id']}") in ('1', 'on', 'true', 'yes')
+        avail_ids.add(m['id']) if checked else None
+        conn.execute("UPDATE wf_project_materials SET available=?, reserved=? WHERE id=? AND project_id=?",
+                     (1 if checked else 0, 1 if checked else 0, m['id'], pid))
+    fid, status = _fm_sync_from_materials(conn, pid, avail_ids)
+    conn.commit(); conn.close()
+    _project_log(pid, 'material_availability', None, None,
+                 f"Disponibilité matériel mise à jour par Moyens généraux ({len(avail_ids)}/{len(mats)} disponibles)")
+    if fid and status in ('brouillon', None, ''):
+        flash(f"✅ Disponibilité enregistrée — fiche matériel générée ({len(avail_ids)} article(s) marqué(s) disponible(s)).", "success")
+        return redirect(f'/fiches-materiel/{fid}')
+    elif fid:
+        flash("✅ Disponibilité enregistrée. La fiche matériel est déjà engagée : lignes conservées.", "success")
+        return redirect(f'/fiches-materiel/{fid}')
+    flash("Disponibilité enregistrée.", "success")
+    return redirect(f'/projects/{pid}')
