@@ -56280,6 +56280,10 @@ def _bon_save_lignes(conn, bid, form):
 def bons_view(bid):
     conn = _gdb(); _ensure_bons(conn)
     bon, lignes, hist = _bon_load(conn, bid)
+    try:
+        clients = [dict(r) for r in conn.execute("SELECT id, name FROM clients ORDER BY name").fetchall()]
+    except Exception:
+        clients = []
     conn.close()
     if not bon:
         flash("Bon introuvable", "error"); return redirect('/bons')
@@ -56288,7 +56292,8 @@ def bons_view(bid):
     bon['statut_label'] = st[0]; bon['statut_color'] = st[1]
     locked = (bon.get('status') == 'cloture')
     return render_template('bons.html', mode='form', page='bons', bon=bon, lignes=lignes,
-                           hist=hist, meta=meta, bon_types=BON_TYPES, statuts=_BON_STATUTS, locked=locked)
+                           hist=hist, meta=meta, bon_types=BON_TYPES, statuts=_BON_STATUTS,
+                           locked=locked, clients=clients)
 
 @app.route('/bons/<int:bid>/save', methods=['POST'])
 @permission_required_any(*_BON_PERMS)

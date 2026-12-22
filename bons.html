@@ -2,75 +2,135 @@
 {% block title %}WannyGest — Bons{% endblock %}
 {% block content %}
 
-{# ============ MACRO FORMULAIRE (définie avant usage) ============ #}
-{% macro _bonform(m, bon, clients, today) %}
-<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-    <div><label style="font-size:11px;color:#666;font-weight:600">{{ m.tiers_label }}</label>
-        <input type="text" name="client_name" value="{{ bon.client_name if bon else '' }}" placeholder="{{ m.tiers_label }}" style="width:100%;padding:8px 10px;border:1.5px solid #ddd;border-radius:6px"></div>
-    <div><label style="font-size:11px;color:#666;font-weight:600">Date</label>
-        <input type="date" name="date_bon" value="{{ (bon.date_bon if bon else today) or today }}" style="width:100%;padding:8px 10px;border:1.5px solid #ddd;border-radius:6px"></div>
-    <div><label style="font-size:11px;color:#666;font-weight:600">Projet / objet</label>
-        <input type="text" name="objet" value="{{ bon.objet if bon else '' }}" placeholder="Objet du bon" style="width:100%;padding:8px 10px;border:1.5px solid #ddd;border-radius:6px"></div>
-    <div><label style="font-size:11px;color:#666;font-weight:600">Référence liée (devis / intervention)</label>
-        <input type="text" name="reference_liee" value="{{ bon.reference_liee if bon else '' }}" placeholder="Ex: DEV-000123" style="width:100%;padding:8px 10px;border:1.5px solid #ddd;border-radius:6px"></div>
-    <div><label style="font-size:11px;color:#666;font-weight:600">{{ m.emetteur }}</label>
-        <input type="text" name="technicien" value="{{ bon.technicien if bon else '' }}" placeholder="{{ m.emetteur }}" style="width:100%;padding:8px 10px;border:1.5px solid #ddd;border-radius:6px"></div>
-    <div><label style="font-size:11px;color:#666;font-weight:600">{{ m.receveur }} / demandeur</label>
-        <input type="text" name="demandeur" value="{{ bon.demandeur if bon else '' }}" placeholder="{{ m.receveur }}" style="width:100%;padding:8px 10px;border:1.5px solid #ddd;border-radius:6px"></div>
+{# ===== MACRO : un champ d'en-tête ===== #}
+{% macro hfield(f, bon) %}
+{% set key = f[0] %}{% set label = f[1] %}{% set typ = f[2] if f|length > 2 else 'text' %}
+<div style="position:relative">
+  <label style="font-size:11px;color:#666;font-weight:600">{{ label }}</label>
+  {% if typ == 'date' %}
+  <input type="date" name="h_{{ key }}" value="{{ (bon.header[key] if bon and bon.header else '') or (today if key=='date_bon' else '') }}" style="width:100%;padding:8px 10px;border:1.5px solid #ddd;border-radius:6px">
+  {% else %}
+  <input type="text" name="h_{{ key }}" value="{{ bon.header[key] if bon and bon.header else '' }}"
+         {% if key in ('societe','code_client','nom','client') %}class="bon-client-auto" autocomplete="off"{% endif %}
+         placeholder="{{ label }}" style="width:100%;padding:8px 10px;border:1.5px solid #ddd;border-radius:6px">
+  {% endif %}
+</div>
+{% endmacro %}
+
+{# ===== MACRO : formulaire complet selon le type ===== #}
+{% macro bonform(spec, bon) %}
+<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
+  {% for f in spec.header %}{{ hfield(f, bon) }}{% endfor %}
 </div>
 
-<div style="margin-top:14px">
-    <label style="font-size:12px;font-weight:700;color:#1a3a36">🛒 {{ m.lines_label }}</label>
-    <div style="overflow-x:auto;margin-top:6px">
-    <table style="width:100%;border-collapse:collapse;font-size:12px;min-width:560px">
-        <thead><tr style="background:#1A7A6D;color:#fff">
-            <th style="padding:6px 8px;text-align:left">Désignation</th>
-            <th style="padding:6px 8px;text-align:left">Réf.</th>
-            <th style="padding:6px 8px;width:70px">Qté</th>
-            <th style="padding:6px 8px;width:80px">Unité</th>
-            <th style="padding:6px 8px;text-align:left">Observation</th>
-            <th style="width:30px"></th>
-        </tr></thead>
-        <tbody id="bonLinesBody">
-            {% if bon and lignes %}
-                {% for l in lignes %}
-                <tr>
-                    <td style="padding:3px"><input type="text" name="ligne_{{ loop.index }}_designation" value="{{ l.designation }}" style="width:100%;padding:5px;border:1px solid #ddd;border-radius:4px"></td>
-                    <td style="padding:3px"><input type="text" name="ligne_{{ loop.index }}_reference" value="{{ l.reference or '' }}" style="width:100%;padding:5px;border:1px solid #ddd;border-radius:4px"></td>
-                    <td style="padding:3px"><input type="number" name="ligne_{{ loop.index }}_qte" value="{{ (l.qte or 0)|int }}" step="0.01" style="width:100%;padding:5px;border:1px solid #ddd;border-radius:4px;text-align:right"></td>
-                    <td style="padding:3px"><input type="text" name="ligne_{{ loop.index }}_unite" value="{{ l.unite or '' }}" style="width:100%;padding:5px;border:1px solid #ddd;border-radius:4px"></td>
-                    <td style="padding:3px"><input type="text" name="ligne_{{ loop.index }}_observation" value="{{ l.observation or '' }}" style="width:100%;padding:5px;border:1px solid #ddd;border-radius:4px"></td>
-                    <td style="text-align:center"><button type="button" onclick="this.closest('tr').remove()" style="background:none;border:0;color:#c53030;cursor:pointer;font-size:16px">×</button></td>
-                </tr>
-                {% endfor %}
-            {% endif %}
-        </tbody>
-    </table>
+{% if spec.checklist %}
+<div style="margin-top:16px">
+  <label style="font-size:12px;font-weight:700;color:#1a3a36">✅ Contrôles effectués</label>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-top:8px">
+    {% for section, items in checklist_def %}
+    <div style="border:1px solid #e3e8e6;border-radius:10px;padding:10px">
+      <div style="font-weight:700;color:#1A7A6D;font-size:12px;margin-bottom:6px">{{ section }}</div>
+      {% for it in items %}
+      <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px">
+        <span style="flex:0 0 42%;font-size:12px;color:#555">{{ it }}</span>
+        <input type="text" name="chk_{{ slug(section) }}_{{ slug(it) }}"
+               value="{{ (bon.checklist[section][it] if bon and bon.checklist and bon.checklist.get(section) and bon.checklist[section].get(it) else '') }}"
+               placeholder="état / RAS…" style="flex:1;padding:5px 7px;border:1px solid #ddd;border-radius:5px;font-size:12px">
+      </div>
+      {% endfor %}
     </div>
-    <button type="button" onclick="bonAddLine()" class="btn btn-outline btn-sm" style="margin-top:8px">+ Ajouter une ligne</button>
+    {% endfor %}
+  </div>
 </div>
+{% endif %}
 
-<div style="margin-top:14px">
-    <label style="font-size:11px;color:#666;font-weight:600">Observations générales</label>
-    <textarea name="observation" rows="2" style="width:100%;padding:8px 10px;border:1.5px solid #ddd;border-radius:6px">{{ bon.observation if bon else '' }}</textarea>
+{% if spec.controls %}
+<div style="margin-top:16px">
+  <label style="font-size:12px;font-weight:700;color:#1a3a36">🛠️ Contrôles effectués (texte libre)</label>
+  <textarea name="controls" rows="4" style="width:100%;padding:8px 10px;border:1.5px solid #ddd;border-radius:6px">{{ bon.controls if bon else '' }}</textarea>
+</div>
+{% endif %}
+
+{% if spec.cols %}
+<div style="margin-top:16px">
+  <label style="font-size:12px;font-weight:700;color:#1a3a36">🛒 {{ spec.label }}</label>
+  <div style="overflow-x:auto;margin-top:6px">
+  <table style="width:100%;border-collapse:collapse;font-size:12px;min-width:560px">
+    <thead><tr style="background:#1A7A6D;color:#fff">
+      {% for c in spec.cols %}<th style="padding:6px 8px;text-align:left">{{ c[1] }}</th>{% endfor %}
+      <th style="width:30px"></th>
+    </tr></thead>
+    <tbody id="bonLinesBody">
+      {% if bon and bon.lignes %}
+        {% for l in bon.lignes %}
+        <tr>
+          {% for c in spec.cols %}
+          <td style="padding:3px"><input type="text" name="ligne_{{ loop.index0 }}_{{ c[0] }}" data-c="{{ c[0] }}" value="{{ l.get(c[0], '') }}" style="width:100%;padding:5px;border:1px solid #ddd;border-radius:4px"></td>
+          {% endfor %}
+          <td style="text-align:center"><button type="button" onclick="this.closest('tr').remove()" style="background:none;border:0;color:#c53030;cursor:pointer;font-size:16px">×</button></td>
+        </tr>
+        {% endfor %}
+      {% endif %}
+    </tbody>
+  </table>
+  </div>
+  <button type="button" onclick="bonAddLine()" class="btn btn-outline btn-sm" style="margin-top:8px">+ Ajouter une ligne</button>
+</div>
+{% endif %}
+
+{% if spec.totals %}
+<div style="margin-top:16px;display:grid;grid-template-columns:1fr 1fr;gap:10px">
+  <div><label style="font-size:11px;color:#666;font-weight:600">Montant total (FCFA)</label>
+    <input type="number" name="montant_total" value="{{ (bon.montant_total or 0)|int if bon else '' }}" step="1" style="width:100%;padding:8px 10px;border:1.5px solid #ddd;border-radius:6px;text-align:right"></div>
+  <div><label style="font-size:11px;color:#666;font-weight:600">Montant en lettres</label>
+    <input type="text" name="montant_lettres" value="{{ bon.montant_lettres if bon else '' }}" style="width:100%;padding:8px 10px;border:1.5px solid #ddd;border-radius:6px"></div>
+  {% if spec.footer_entree %}
+  <div><label style="font-size:11px;color:#666;font-weight:600">Date d'entrée en stock</label>
+    <input type="date" name="date_entree" value="{{ bon.date_entree if bon else '' }}" style="width:100%;padding:8px 10px;border:1.5px solid #ddd;border-radius:6px"></div>
+  <div><label style="font-size:11px;color:#666;font-weight:600">Reçu par</label>
+    <input type="text" name="recu_par" value="{{ bon.recu_par if bon else '' }}" style="width:100%;padding:8px 10px;border:1.5px solid #ddd;border-radius:6px"></div>
+  {% endif %}
+</div>
+{% endif %}
+
+<div style="margin-top:16px">
+  <label style="font-size:11px;color:#666;font-weight:600">{{ spec.observation or 'Observation' }}</label>
+  <textarea name="observation" rows="2" style="width:100%;padding:8px 10px;border:1.5px solid #ddd;border-radius:6px">{{ bon.observation if bon else '' }}</textarea>
 </div>
 
 <script>
-var bonLineCount = {{ (lignes|length) if (bon and lignes) else 0 }};
+var BON_COLS = [{% for c in spec.cols %}"{{ c[0] }}"{{ "," if not loop.last }}{% endfor %}];
+var bonLineCount = {{ (bon.lignes|length) if (bon and bon.lignes) else 0 }};
 function bonAddLine(){
-    bonLineCount++;
-    var i = bonLineCount;
-    var tr = document.createElement('tr');
-    tr.innerHTML =
-      '<td style="padding:3px"><input type="text" name="ligne_'+i+'_designation" style="width:100%;padding:5px;border:1px solid #ddd;border-radius:4px"></td>'+
-      '<td style="padding:3px"><input type="text" name="ligne_'+i+'_reference" style="width:100%;padding:5px;border:1px solid #ddd;border-radius:4px"></td>'+
-      '<td style="padding:3px"><input type="number" name="ligne_'+i+'_qte" step="0.01" style="width:100%;padding:5px;border:1px solid #ddd;border-radius:4px;text-align:right"></td>'+
-      '<td style="padding:3px"><input type="text" name="ligne_'+i+'_unite" style="width:100%;padding:5px;border:1px solid #ddd;border-radius:4px"></td>'+
-      '<td style="padding:3px"><input type="text" name="ligne_'+i+'_observation" style="width:100%;padding:5px;border:1px solid #ddd;border-radius:4px"></td>'+
-      '<td style="text-align:center"><button type="button" onclick="this.closest(\'tr\').remove()" style="background:none;border:0;color:#c53030;cursor:pointer;font-size:16px">×</button></td>';
-    document.getElementById('bonLinesBody').appendChild(tr);
+  if(!BON_COLS.length) return;
+  var i = bonLineCount++; var tr = document.createElement('tr'); var html='';
+  for(var j=0;j<BON_COLS.length;j++){ html += '<td style="padding:3px"><input type="text" name="ligne_'+i+'_'+BON_COLS[j]+'" style="width:100%;padding:5px;border:1px solid #ddd;border-radius:4px"></td>'; }
+  html += '<td style="text-align:center"><button type="button" onclick="this.closest(\'tr\').remove()" style="background:none;border:0;color:#c53030;cursor:pointer;font-size:16px">×</button></td>';
+  tr.innerHTML = html; document.getElementById('bonLinesBody').appendChild(tr);
 }
-if(bonLineCount === 0){ bonAddLine(); bonAddLine(); }
+if(BON_COLS.length && bonLineCount === 0){ bonAddLine(); bonAddLine(); }
+
+// Autocomplétion client/société (tous les champs .bon-client-auto)
+(function(){
+  var CL = {{ (clients or [])|tojson }};
+  if(!CL.length) return;
+  function norm(s){ return (s||'').toString().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,''); }
+  function esc(s){ return (s==null?'':String(s)).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
+  var box = document.createElement('div');
+  box.style.cssText='position:absolute;z-index:99999;display:none;max-height:220px;overflow-y:auto;background:#fff;border:1px solid #cbd5e0;border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.18);font-size:13px';
+  document.body.appendChild(box);
+  var cur=null, items=[], sel=-1;
+  function hide(){ box.style.display='none'; items=[]; sel=-1; }
+  function place(inp){ var r=inp.getBoundingClientRect(); box.style.left=(r.left+window.scrollX)+'px'; box.style.top=(r.bottom+window.scrollY+2)+'px'; box.style.width=Math.max(r.width,200)+'px'; }
+  function render(){ if(!items.length){hide();return;} box.innerHTML=items.map(function(c,i){return '<div class="bci" data-i="'+i+'" style="padding:8px 11px;cursor:pointer;border-bottom:1px solid #f0f0f0;'+(i===sel?'background:#e8f0ff;':'')+'">'+esc(c.name)+'</div>';}).join(''); box.style.display='block'; }
+  function filt(q){ var nq=norm(q); if(nq.length<1) return []; var o=[]; for(var k=0;k<CL.length&&o.length<12;k++){ if(norm(CL[k].name).indexOf(nq)!==-1) o.push(CL[k]); } return o; }
+  document.addEventListener('input', function(e){ var t=e.target; if(t.classList&&t.classList.contains('bon-client-auto')){ cur=t; items=filt(t.value); sel=-1; place(t); render(); } });
+  document.addEventListener('focusin', function(e){ var t=e.target; if(t.classList&&t.classList.contains('bon-client-auto')&&t.value){ cur=t; items=filt(t.value); sel=-1; place(t); render(); } });
+  box.addEventListener('mousedown', function(e){ var el=e.target.closest('.bci'); if(!el||!cur) return; e.preventDefault(); cur.value=items[parseInt(el.getAttribute('data-i'),10)].name; hide(); });
+  document.addEventListener('keydown', function(e){ if(box.style.display==='none'||!cur) return; if(e.key==='ArrowDown'){e.preventDefault();sel=Math.min(sel+1,items.length-1);render();} else if(e.key==='ArrowUp'){e.preventDefault();sel=Math.max(sel-1,0);render();} else if(e.key==='Enter'){ if(sel>=0){e.preventDefault(); cur.value=items[sel].name; hide();} } else if(e.key==='Escape'){hide();} });
+  document.addEventListener('click', function(e){ if(e.target.classList&&e.target.classList.contains('bon-client-auto')) return; if(box.contains(e.target)) return; hide(); });
+  window.addEventListener('scroll', function(){ if(cur&&box.style.display!=='none') place(cur); }, true);
+})();
 </script>
 {% endmacro %}
 
@@ -84,7 +144,6 @@ if(bonLineCount === 0){ bonAddLine(); bonAddLine(); }
         {% endfor %}
     </div>
 </div>
-
 <form method="get" action="/bons" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
     <select name="type" onchange="this.form.submit()" style="padding:7px 10px;border:1.5px solid #ddd;border-radius:6px">
         <option value="">Tous les types</option>
@@ -94,26 +153,22 @@ if(bonLineCount === 0){ bonAddLine(); bonAddLine(); }
         <option value="">Tous statuts</option>
         {% for k, s in statuts.items() %}<option value="{{ k }}" {% if f_statut == k %}selected{% endif %}>{{ s[0] }}</option>{% endfor %}
     </select>
-    <input type="text" name="q" value="{{ f_q }}" placeholder="🔍 N°, client, objet…" style="padding:7px 10px;border:1.5px solid #ddd;border-radius:6px;flex:1;min-width:160px">
+    <input type="text" name="q" value="{{ f_q }}" placeholder="🔍 N°, client…" style="padding:7px 10px;border:1.5px solid #ddd;border-radius:6px;flex:1;min-width:160px">
     <button class="btn btn-sm btn-primary">Filtrer</button>
 </form>
-
 <div class="card"><div class="card-body" style="padding:0;overflow-x:auto">
 <table style="width:100%;border-collapse:collapse;font-size:13px">
     <thead><tr style="background:#f4f6f5;color:#1a3a36;border-bottom:2px solid #1A7A6D">
-        <th style="padding:9px 10px;text-align:left">N°</th>
-        <th style="padding:9px 10px;text-align:left">Type</th>
-        <th style="padding:9px 10px;text-align:left">Client / Tiers</th>
-        <th style="padding:9px 10px;text-align:left">Date</th>
-        <th style="padding:9px 10px;text-align:center">Statut</th>
-        <th style="padding:9px 10px;text-align:center">Actions</th>
+        <th style="padding:9px 10px;text-align:left">N°</th><th style="padding:9px 10px;text-align:left">Type</th>
+        <th style="padding:9px 10px;text-align:left">Client / société</th><th style="padding:9px 10px;text-align:left">Date</th>
+        <th style="padding:9px 10px;text-align:center">Statut</th><th style="padding:9px 10px;text-align:center">Actions</th>
     </tr></thead>
     <tbody>
         {% for b in bons %}
         <tr style="border-bottom:1px solid #eef0ef">
             <td style="padding:8px 10px;font-weight:700"><a href="/bons/{{ b.id }}" style="color:#1A7A6D;text-decoration:none">{{ b.numero }}</a></td>
             <td style="padding:8px 10px">{{ b.type_icon }} {{ b.type_label }}</td>
-            <td style="padding:8px 10px">{{ b.client_name or b.tiers or '—' }}</td>
+            <td style="padding:8px 10px">{{ b.client_name or '—' }}</td>
             <td style="padding:8px 10px;color:#666">{{ b.date_bon or '' }}</td>
             <td style="padding:8px 10px;text-align:center"><span style="background:{{ b.statut_color }};color:#fff;padding:2px 9px;border-radius:10px;font-size:11px">{{ b.statut_label }}</span></td>
             <td style="padding:8px 10px;text-align:center;white-space:nowrap">
@@ -135,24 +190,24 @@ if(bonLineCount === 0){ bonAddLine(); bonAddLine(); }
     <a href="/bons" class="btn btn-outline btn-sm">← Bons</a>
     <h2 style="margin:0;font-size:17px;color:#1A7A6D">➕ Nouveau bon</h2>
 </div>
-
 {% if not sel_type %}
-<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px">
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px">
     {% for k, m in bon_types.items() %}
     <a href="/bons/new?type={{ k }}" style="text-decoration:none;background:#fff;border:1.5px solid #e3e8e6;border-radius:12px;padding:18px;display:block" onmouseover="this.style.borderColor='#1A7A6D'" onmouseout="this.style.borderColor='#e3e8e6'">
         <div style="font-size:30px">{{ m.icon }}</div>
         <div style="font-weight:700;color:#1a3a36;margin-top:6px">{{ m.label }}</div>
-        <div style="font-size:11px;color:#888;margin-top:3px">{{ m.lines_label }}</div>
     </a>
     {% endfor %}
 </div>
 {% else %}
-{% set m = bon_types[sel_type] %}
 <form method="post" action="/bons/new">
 <input type="hidden" name="type" value="{{ sel_type }}">
 <div class="card"><div class="card-body">
-    <h3 style="margin:0 0 12px;color:#1A7A6D">{{ m.icon }} {{ m.label }}</h3>
-    {{ _bonform(m, none, clients, today) }}
+    <h3 style="margin:0 0 12px;color:#1A7A6D">{{ spec.icon }} {{ spec.label }}</h3>
+    {{ bonform(spec, none) }}
+    <div style="margin-top:12px;background:#eef6f3;border:1px solid #cfe0db;border-radius:8px;padding:10px 12px;font-size:12px;color:#36564f">
+        ✍️ Les <strong>signatures ({{ spec.sign[0] }}{% if spec.sign[1] %} + {{ spec.sign[1] }}{% endif %})</strong> apparaîtront sur la fiche, en bas, dès que le bon sera enregistré. Signature au doigt possible sur smartphone.
+    </div>
     <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px">
         <a href="/bons" class="btn btn-outline">Annuler</a>
         <button type="submit" class="btn btn-primary" style="font-weight:700">💾 Créer le bon</button>
@@ -166,7 +221,7 @@ if(bonLineCount === 0){ bonAddLine(); bonAddLine(); }
 {% if mode == 'form' %}
 <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px">
     <a href="/bons" class="btn btn-outline btn-sm">← Bons</a>
-    <h2 style="margin:0;font-size:17px;color:#1A7A6D">{{ meta.icon }} {{ meta.label }} — {{ bon.numero }}</h2>
+    <h2 style="margin:0;font-size:17px;color:#1A7A6D">{{ spec.icon }} {{ spec.label }} — {{ bon.numero }}</h2>
     <span style="background:{{ bon.statut_color }};color:#fff;padding:3px 10px;border-radius:10px;font-size:12px">{{ bon.statut_label }}</span>
     <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">
         <a href="/bons/{{ bon.id }}/pdf" class="btn btn-sm btn-primary">📥 PDF</a>
@@ -175,18 +230,16 @@ if(bonLineCount === 0){ bonAddLine(); bonAddLine(); }
         {% else %}
         <form method="post" action="/bons/{{ bon.id }}/rouvrir" style="display:inline"><button class="btn btn-sm" style="background:#e67e22;color:#fff">🔓 Rouvrir</button></form>
         {% endif %}
-        <form method="post" action="/bons/{{ bon.id }}/delete" style="display:inline"><button class="btn btn-sm" style="background:#c53030;color:#fff" onclick="return confirm('Supprimer définitivement ce bon ?')">🗑️</button></form>
+        <form method="post" action="/bons/{{ bon.id }}/delete" style="display:inline"><button class="btn btn-sm" style="background:#c53030;color:#fff" onclick="return confirm('Supprimer ce bon ?')">🗑️</button></form>
     </div>
 </div>
 
 <form method="post" action="/bons/{{ bon.id }}/save">
 <fieldset {% if locked %}disabled{% endif %} style="border:0;padding:0;margin:0">
 <div class="card"><div class="card-body">
-    {{ _bonform(meta, bon, none, bon.date_bon) }}
+    {{ bonform(spec, bon) }}
     {% if not locked %}
-    <div style="display:flex;justify-content:flex-end;margin-top:14px">
-        <button type="submit" class="btn btn-primary" style="font-weight:700">💾 Enregistrer</button>
-    </div>
+    <div style="display:flex;justify-content:flex-end;margin-top:14px"><button type="submit" class="btn btn-primary" style="font-weight:700">💾 Enregistrer</button></div>
     {% endif %}
 </div></div>
 </fieldset>
@@ -194,18 +247,16 @@ if(bonLineCount === 0){ bonAddLine(); bonAddLine(); }
 
 <div class="card" style="margin-top:14px"><div class="card-body">
     <h3 style="margin:0 0 4px;color:#1A7A6D">✍️ Signatures</h3>
-    <div style="font-size:11px;color:#888;margin-bottom:10px">Signez au doigt sur smartphone/tablette, ou à la souris. Le nom est facultatif.</div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
+    <div style="font-size:11px;color:#888;margin-bottom:10px">Signez au doigt sur smartphone/tablette, ou à la souris.</div>
+    <div style="display:grid;grid-template-columns:{% if spec.sign[1] %}1fr 1fr{% else %}1fr{% endif %};gap:14px">
         <div style="border:1px solid #e3e8e6;border-radius:10px;padding:12px">
-            <div style="font-size:11px;color:#888;text-transform:uppercase">{{ meta.emetteur }}</div>
+            <div style="font-size:11px;color:#888;text-transform:uppercase">{{ spec.sign[0] }}</div>
             {% if bon.sig_emetteur %}
-            <div style="font-weight:700;margin-top:4px">{{ bon.sig_emetteur }}</div>
-            <div style="font-size:11px;color:#888">{{ bon.sig_emetteur_at }}</div>
-            {% if bon.sig_emetteur_data %}<img src="{{ bon.sig_emetteur_data }}" alt="signature" style="margin-top:6px;max-height:70px;max-width:100%;border:1px solid #eee;border-radius:6px;background:#fff">{% endif %}
+            <div style="font-weight:700;margin-top:4px">{{ bon.sig_emetteur }}</div><div style="font-size:11px;color:#888">{{ bon.sig_emetteur_at }}</div>
+            {% if bon.sig_emetteur_data %}<img src="{{ bon.sig_emetteur_data }}" style="margin-top:6px;max-height:70px;max-width:100%;border:1px solid #eee;border-radius:6px;background:#fff">{% endif %}
             {% elif not locked %}
             <form method="post" action="/bons/{{ bon.id }}/sign" onsubmit="return sigSubmit(this,'em')" style="margin-top:8px">
-                <input type="hidden" name="role" value="emetteur">
-                <input type="hidden" name="signature_data" id="emdata">
+                <input type="hidden" name="role" value="emetteur"><input type="hidden" name="signature_data" id="emdata">
                 <canvas class="sigpad" data-k="em" style="width:100%;height:110px;border:1.5px dashed #bcd;border-radius:8px;background:#fcfdfd;touch-action:none;display:block"></canvas>
                 <div style="display:flex;gap:6px;margin-top:6px;align-items:center;flex-wrap:wrap">
                     <input type="text" name="nom" placeholder="Nom (facultatif)" style="flex:1;min-width:110px;padding:6px 9px;border:1.5px solid #ddd;border-radius:6px">
@@ -215,56 +266,48 @@ if(bonLineCount === 0){ bonAddLine(); bonAddLine(); }
             </form>
             {% else %}<div style="color:#bbb;margin-top:4px">Non signé</div>{% endif %}
         </div>
+        {% if spec.sign[1] %}
         <div style="border:1px solid #e3e8e6;border-radius:10px;padding:12px">
-            <div style="font-size:11px;color:#888;text-transform:uppercase">{{ meta.receveur }}</div>
+            <div style="font-size:11px;color:#888;text-transform:uppercase">{{ spec.sign[1] }}</div>
             {% if bon.sig_receveur %}
-            <div style="font-weight:700;margin-top:4px">{{ bon.sig_receveur }}</div>
-            <div style="font-size:11px;color:#888">{{ bon.sig_receveur_at }}</div>
-            {% if bon.sig_receveur_data %}<img src="{{ bon.sig_receveur_data }}" alt="signature" style="margin-top:6px;max-height:70px;max-width:100%;border:1px solid #eee;border-radius:6px;background:#fff">{% endif %}
+            <div style="font-weight:700;margin-top:4px">{{ bon.sig_receveur }}</div><div style="font-size:11px;color:#888">{{ bon.sig_receveur_at }}</div>
+            {% if bon.sig_receveur_data %}<img src="{{ bon.sig_receveur_data }}" style="margin-top:6px;max-height:70px;max-width:100%;border:1px solid #eee;border-radius:6px;background:#fff">{% endif %}
             {% elif not locked %}
             <form method="post" action="/bons/{{ bon.id }}/sign" onsubmit="return sigSubmit(this,'re')" style="margin-top:8px">
-                <input type="hidden" name="role" value="receveur">
-                <input type="hidden" name="signature_data" id="redata">
+                <input type="hidden" name="role" value="receveur"><input type="hidden" name="signature_data" id="redata">
                 <canvas class="sigpad" data-k="re" style="width:100%;height:110px;border:1.5px dashed #bcd;border-radius:8px;background:#fcfdfd;touch-action:none;display:block"></canvas>
                 <div style="display:flex;gap:6px;margin-top:6px;align-items:center;flex-wrap:wrap">
-                    <input type="text" name="nom" placeholder="Nom du {{ meta.receveur|lower }} (facultatif)" style="flex:1;min-width:110px;padding:6px 9px;border:1.5px solid #ddd;border-radius:6px">
+                    <input type="text" name="nom" placeholder="Nom (facultatif)" style="flex:1;min-width:110px;padding:6px 9px;border:1.5px solid #ddd;border-radius:6px">
                     <button type="button" onclick="sigClear('re')" class="btn btn-sm btn-outline">Effacer</button>
                     <button class="btn btn-sm" style="background:#1A7A6D;color:#fff">Signer</button>
                 </div>
             </form>
             {% else %}<div style="color:#bbb;margin-top:4px">Non signé</div>{% endif %}
         </div>
+        {% endif %}
     </div>
 </div></div>
 <script>
-// v268 : pavé de signature tactile (doigt / souris) réutilisable
 (function(){
   var pads = {};
   function init(canvas){
     var k = canvas.getAttribute('data-k');
-    var rect = canvas.getBoundingClientRect();
-    var ratio = window.devicePixelRatio || 1;
-    canvas.width = Math.max(1, rect.width) * ratio;
-    canvas.height = Math.max(1, rect.height) * ratio;
-    var ctx = canvas.getContext('2d');
-    ctx.scale(ratio, ratio);
+    var rect = canvas.getBoundingClientRect(); var ratio = window.devicePixelRatio || 1;
+    canvas.width = Math.max(1, rect.width) * ratio; canvas.height = Math.max(1, rect.height) * ratio;
+    var ctx = canvas.getContext('2d'); ctx.scale(ratio, ratio);
     ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#13293a';
-    var drawing = false, has = false;
-    function pos(e){ var r = canvas.getBoundingClientRect(); var t = (e.touches && e.touches[0]) || e; return {x: t.clientX - r.left, y: t.clientY - r.top}; }
-    function start(e){ e.preventDefault(); drawing = true; var p = pos(e); ctx.beginPath(); ctx.moveTo(p.x, p.y); }
-    function move(e){ if(!drawing) return; e.preventDefault(); var p = pos(e); ctx.lineTo(p.x, p.y); ctx.stroke(); has = true; }
-    function end(){ drawing = false; }
-    canvas.addEventListener('mousedown', start); canvas.addEventListener('mousemove', move); window.addEventListener('mouseup', end);
-    canvas.addEventListener('touchstart', start, {passive:false}); canvas.addEventListener('touchmove', move, {passive:false}); canvas.addEventListener('touchend', end);
-    pads[k] = {canvas: canvas, clear: function(){ ctx.clearRect(0,0,canvas.width,canvas.height); has = false; }, isEmpty: function(){ return !has; }};
+    var drawing=false, has=false;
+    function pos(e){ var r=canvas.getBoundingClientRect(); var t=(e.touches&&e.touches[0])||e; return {x:t.clientX-r.left,y:t.clientY-r.top}; }
+    function start(e){ e.preventDefault(); drawing=true; var p=pos(e); ctx.beginPath(); ctx.moveTo(p.x,p.y); }
+    function move(e){ if(!drawing) return; e.preventDefault(); var p=pos(e); ctx.lineTo(p.x,p.y); ctx.stroke(); has=true; }
+    function end(){ drawing=false; }
+    canvas.addEventListener('mousedown',start); canvas.addEventListener('mousemove',move); window.addEventListener('mouseup',end);
+    canvas.addEventListener('touchstart',start,{passive:false}); canvas.addEventListener('touchmove',move,{passive:false}); canvas.addEventListener('touchend',end);
+    pads[k] = {canvas:canvas, clear:function(){ ctx.clearRect(0,0,canvas.width,canvas.height); has=false; }, isEmpty:function(){ return !has; }};
   }
   document.querySelectorAll('canvas.sigpad').forEach(init);
-  window.sigClear = function(k){ if(pads[k]) pads[k].clear(); };
-  window.sigSubmit = function(form, k){
-    var p = pads[k];
-    if(p && !p.isEmpty()){ form.querySelector('[name=signature_data]').value = p.canvas.toDataURL('image/png'); }
-    return true;
-  };
+  window.sigClear=function(k){ if(pads[k]) pads[k].clear(); };
+  window.sigSubmit=function(form,k){ var p=pads[k]; if(p&&!p.isEmpty()){ form.querySelector('[name=signature_data]').value=p.canvas.toDataURL('image/png'); } return true; };
 })();
 </script>
 
