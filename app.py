@@ -56144,7 +56144,8 @@ BON_SPECS = {
     },
     'demontage': {
         'label': "Bon démontage-remontage", 'icon': '🪛', 'prefix': 'DEM',
-        'header': [('date_bon', 'Date', 'date'), ('technicien', 'Technicien'), ('societe', 'Société'),
+        'header': [('operation', 'Opération', 'select', ['Démontage', 'Remontage', 'Démontage et remontage']),
+                   ('date_bon', 'Date', 'date'), ('technicien', 'Technicien'), ('societe', 'Société'),
                    ('nom', 'Nom'), ('code', 'Code'), ('prenoms', 'Prénoms')],
         'cols': [('designation', 'Désignation'), ('demonte', 'Démonté'), ('qte_dem', 'Qté dém.'),
                  ('remonte', 'Remonté'), ('qte_rem', 'Qté rem.')],
@@ -56290,7 +56291,21 @@ def bons_list():
         b['type_icon'] = meta.get('icon', '📋')
         st = _BON_STATUTS.get(b.get('status') or 'brouillon', ('?', '#888'))
         b['statut_label'] = st[0]; b['statut_color'] = st[1]
-    return render_template('bons.html', mode='list', page='bons', bons=rows,
+    # v271 : historique rangé par mois (puis par type à l'intérieur)
+    from collections import OrderedDict
+    _grp = OrderedDict()
+    for b in rows:
+        d = (b.get('date_bon') or b.get('created_at') or '')[:7]
+        try:
+            yy, mm = d.split('-')[:2]
+            label = "%s %s" % (_MOIS_FR[int(mm) - 1], yy)
+        except Exception:
+            label = "Sans date"
+        _grp.setdefault(label, []).append(b)
+    for _lab in _grp:
+        _grp[_lab].sort(key=lambda x: (x.get('type_label') or '', x.get('numero') or ''))
+    groups = list(_grp.items())
+    return render_template('bons.html', mode='list', page='bons', bons=rows, groups=groups,
                            bon_types=BON_TYPES, statuts=_BON_STATUTS,
                            f_type=f_type, f_statut=f_statut, f_q=q)
 
@@ -56449,7 +56464,24 @@ def bons_pdf(bid):
     export_dir = os.path.join(app.config['UPLOAD_FOLDER'], 'bons')
     os.makedirs(export_dir, exist_ok=True)
     out = os.path.join(export_dir, "%s.pdf" % (bon.get('numero') or ('bon_%d' % bid)))
-    doc = SimpleDocTemplate(out, pagesize=A4, topMargin=14*mm, bottomMargin=14*mm, leftMargin=14*mm, rightMargin=14*mm)
+    doc = SimpleDocTemplate(out, pagesize=A4, topMargin=14*mm, bottomMargin=26*mm, leftMargin=14*mm, rightMargin=14*mm)
+    # v271 : pied de page société (adresse, tél, RCCM, NCC…)
+    try: _dp = get_doc_params() or {}
+    except Exception: _dp = {}
+    def _bon_footer(cv, _d):
+        cv.saveState()
+        pw, ph = A4
+        cv.setStrokeColor(HexColor('#cfd8d5')); cv.line(14*mm, 20*mm, pw - 14*mm, 20*mm)
+        cv.setFont('Helvetica-Bold', 7.3); cv.setFillColor(HexColor('#1A7A6D'))
+        cv.drawCentredString(pw/2.0, 16.5*mm, _dp.get('company_name', 'RAMYA TECHNOLOGIE & INNOVATION'))
+        cv.setFont('Helvetica', 6.8); cv.setFillColor(HexColor('#555'))
+        l2 = "%s  ·  Tél : %s" % (_dp.get('company_address', ''), _dp.get('company_phone', ''))
+        l3 = "RCCM : %s  ·  NCC : %s  ·  Email : %s  ·  %s" % (
+            _dp.get('company_rccm', ''), _dp.get('company_ncc', ''),
+            _dp.get('company_email', ''), _dp.get('company_website', ''))
+        cv.drawCentredString(pw/2.0, 13.3*mm, l2)
+        cv.drawCentredString(pw/2.0, 10.3*mm, l3)
+        cv.restoreState()
     story = []
     h1 = ParagraphStyle('h1', fontSize=15, fontName='Helvetica-Bold', textColor=GREEN, alignment=TA_CENTER)
     sub = ParagraphStyle('sub', fontSize=8.5, textColor=HexColor('#555'), alignment=TA_CENTER)
@@ -56460,8 +56492,16 @@ def bons_pdf(bid):
     logo_r = next((os.path.join(BASE_DIR, n) for n in ["logo_ramya.png", "logo_wannygest.png"]
                    if os.path.exists(os.path.join(BASE_DIR, n))), None)
     if logo_r:
-        try: story.append(_Img(logo_r, width=40*mm, height=17*mm))
-        except Exception: pass
+        try:
+            from reportlab.lib.utils import ImageReader as _IR
+            _iw, _ih = _IR(logo_r).getSize()
+            _lh = 18*mm
+            _lw = _lh * (_iw / float(_ih)) if _ih else 36*mm   # v271 : respecter le ratio (plus de déformation)
+            if _lw > 44*mm:
+                _lw = 44*mm; _lh = _lw * (_ih / float(_iw))
+            story.append(_Img(logo_r, width=_lw, height=_lh))
+        except Exception:
+            pass
     story.append(Paragraph("RAMYA TECHNOLOGIE & INNOVATION", sub))
     story.append(Spacer(1, 4))
     story.append(Paragraph(spec['label'].upper(), h1))
@@ -56554,5 +56594,7 @@ def bons_pdf(bid):
                               ('TOPPADDING', (0,0), (-1,-1), 14), ('BOTTOMPADDING', (0,0), (-1,-1), 8),
                               ('LEFTPADDING', (0,0), (-1,-1), 8), ('VALIGN', (0,0), (-1,-1), 'TOP')]))
     story.append(stbl)
-    doc.build(story)
-    return send_file(out, as_attachment=True, download_name="%s.pdf" % (bon.get('numero') or ('bon_%d' % bid)))
+    doc.build(story, onFirstPage=_bon_footer, onLaterPages=_bon_footer)
+    _inline = request.args.get('inline') in ('1', 'true', 'yes')
+    return send_file(out, as_attachment=(not _inline),
+                     download_name="%s.pdf" % (bon.get('numero') or ('bon_%d' % bid)))
