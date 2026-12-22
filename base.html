@@ -825,6 +825,8 @@
                     {% if mg_core or 'achats' in permissions %}
                     <a href="/mg/receptions" class="{% if page == 'mg_receptions' %}active{% endif %}">📦 Réceptions</a>
                     {% endif %}
+                    <a href="/bons?type=sortie" class="{% if page == 'bons' %}active{% endif %}">📤 Bon de sortie du stock</a>
+                    <a href="/bons?type=entree" class="{% if page == 'bons' %}active{% endif %}">📥 Bon d'entrée en stock</a>
                     {% if mg_core %}
                     <a href="/mg/equipements" class="{% if page == 'mg_equipements' %}active{% endif %}">🖥️ Équipements</a>
                     {% endif %}

@@ -56267,7 +56267,8 @@ def _bon_parse(spec, form):
     return header, lignes, checklist, controls
 
 _BON_PERMS = ('bons', 'interventions', 'tech', 'centre_technique', 'section_tech',
-              'mg_gestion', 'mg_view', 'resp_projet', 'section_projets', 'livraison_intervention', 'admin')
+              'mg_gestion', 'mg_view', 'mg', 'moyens_generaux', 'section_mg', 'achats', 'stock_view',
+              'resp_projet', 'section_projets', 'livraison_intervention', 'admin')
 
 @app.route('/bons')
 @permission_required_any(*_BON_PERMS)
