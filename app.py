@@ -12856,6 +12856,18 @@ def devis_status(did, status):
         _labels = {'brouillon': 'Remis en brouillon', 'envoye': 'Marqué envoyé',
                    'accepte': 'Validé (accepté)', 'refuse': 'Refusé'}
         _proforma_log(did, 'Statut', _labels.get(status, status))
+        # v266 : validation client = promotion automatique proforma → devis ferme
+        if status == 'accepte':
+            try:
+                _cp = _gdb()
+                _dd = _cp.execute("SELECT doc_type FROM devis WHERE id=?", (did,)).fetchone()
+                if _dd and (_dd['doc_type'] or '') == 'proforma':
+                    _cp.execute("UPDATE devis SET doc_type='devis' WHERE id=?", (did,))
+                    _cp.commit()
+                    _proforma_log(did, 'Transformation', 'Proforma validée → transformée en devis')
+                    flash("✅ Proforma validée → transformée en devis (prête pour la facturation en fin de projet).", "success")
+                _cp.close()
+            except Exception: pass
         # Stock deduction when devis is accepted
         if status == 'accepte':
             devis = get_devis_by_id(did)
@@ -22789,6 +22801,11 @@ def prospect_proforma_new(pid):
             # v173c : refléter automatiquement dans la section Proforma (table devis) → PDF/envoi dispo
             try: _offer_to_devis(pid, new_oid)
             except Exception: pass
+            # v266 : si créée déjà « acceptée » (validée client) → devis ferme auto
+            if request.form.get('status') == 'acceptee':
+                try: _promote_offer_to_devis(pid, new_oid)
+                except Exception: pass
+                flash("✅ Proforma validée → transformée en devis (prête pour la facturation en fin de projet).", "success")
             flash(f"✅ Proforma {ref} créée — Total TTC : {total_ttc:,.0f} XOF", "success")
             return redirect(f'/prospects/view/{pid}?tab=offres')
         except Exception as e:
@@ -22960,6 +22977,11 @@ def prospect_proforma_edit(pid, oid):
                 except Exception as _ed:
                     print(f"[v260] maj devis lié : {_ed}", flush=True)
             conn.close()
+            # v266 : validation client (statut acceptée) → devis ferme auto
+            if request.form.get('status') == 'acceptee':
+                try: _promote_offer_to_devis(pid, oid)
+                except Exception: pass
+                flash("✅ Proforma validée → transformée en devis (prête pour la facturation en fin de projet).", "success")
             flash(f"✅ Proforma modifiée — Total TTC : {r['total_ttc']:,.0f} XOF", "success")
             return redirect(f'/prospects/view/{pid}/proforma/{oid}')
         except Exception as e:
@@ -23083,6 +23105,22 @@ def _offer_to_devis(pid, oid, do_create=True):
         c2.commit(); c2.close()
     except Exception: pass
     return (did, ref)
+
+
+def _promote_offer_to_devis(pid, oid):
+    """v266 : proforma prospect VALIDÉE par le client → devis ferme lié.
+    Crée le devis s'il n'existe pas (via _offer_to_devis), puis le passe en
+    doc_type='devis' + status='accepte' pour qu'il serve de base au projet et
+    que la comptabilité le transforme en facture en fin de projet."""
+    try:
+        did, ref = _offer_to_devis(pid, oid)
+        if did:
+            c = _gdb()
+            c.execute("UPDATE devis SET doc_type='devis', status='accepte' WHERE id=?", (did,))
+            c.commit(); c.close()
+        return (did, ref)
+    except Exception:
+        return (None, None)
 
 
 @app.route('/prospects/view/<int:pid>/proforma/<int:oid>/publish')
