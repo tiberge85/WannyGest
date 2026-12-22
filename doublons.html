@@ -1,0 +1,67 @@
+{% extends "base.html" %}{% block title %}WannyGest - Doublons{% endblock %}{% block content %}
+<div class="page-header"><h1>🧹 Nettoyage des doublons</h1>
+<a href="/clients" class="btn btn-outline btn-sm">← Clients</a></div>
+
+<div style="background:#eef6f4;border:1px solid #cfe0db;border-radius:8px;padding:12px 14px;margin-bottom:18px;font-size:13px;color:#1A7A6D">
+    Les doublons sont détectés par nom (en ignorant la casse, les espaces et les accents). La fusion garde la fiche suggérée
+    (celle qui a le plus de données liées), <strong>transfère toutes les références</strong> (devis, factures, achats, contrats…)
+    vers elle, puis <strong>supprime définitivement</strong> les doublons. Action irréversible.
+</div>
+
+{% macro group_block(entity, groups, keep_label) %}
+    {% if groups %}
+    <form method="post" action="/admin/doublons/merge-all" style="margin-bottom:12px"
+          onsubmit="return confirm('Fusionner automatiquement TOUS les {{ groups|length }} groupe(s) de doublons ? Cette action est irréversible.')">
+        <input type="hidden" name="entity" value="{{ entity }}">
+        <button type="submit" class="btn btn-sm" style="background:#7b1fa2;color:#fff">🔗 Tout fusionner ({{ groups|length }} groupe(s))</button>
+    </form>
+    {% for g in groups %}
+    <div class="card" style="margin-bottom:12px;border-left:4px solid #7b1fa2">
+        <div class="card-body" style="padding:12px 14px">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+                <strong style="font-size:14px">{{ g.name }}</strong>
+                <span style="font-size:11px;background:#f3e5f5;color:#7b1fa2;padding:2px 8px;border-radius:10px;font-weight:600">{{ g.total }} fiches</span>
+            </div>
+            <table style="width:100%;font-size:12px;border-collapse:collapse">
+                <thead><tr style="background:#f8faf9">
+                    <th style="text-align:left;padding:4px 6px">#</th>
+                    <th style="text-align:left;padding:4px 6px">Nom</th>
+                    <th style="text-align:center;padding:4px 6px">Références liées</th>
+                    <th style="text-align:center;padding:4px 6px">Rôle</th>
+                </tr></thead>
+                <tbody>
+                {% for m in g.members %}
+                <tr style="border-bottom:1px solid #eee">
+                    <td style="padding:4px 6px;color:#888">{{ m.id }}</td>
+                    <td style="padding:4px 6px">{{ m[keep_label] }}</td>
+                    <td style="text-align:center;padding:4px 6px">{{ m._refs }}</td>
+                    <td style="text-align:center;padding:4px 6px">
+                        {% if m.id == g.keeper.id %}<span style="background:#e8f5e9;color:#2e7d32;padding:2px 8px;border-radius:8px;font-weight:700">✅ À garder</span>
+                        {% else %}<span style="background:#fde8e8;color:#c53030;padding:2px 8px;border-radius:8px">🗑️ Doublon</span>{% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            <form method="post" action="/admin/doublons/merge" style="margin-top:10px;text-align:right"
+                  onsubmit="return confirm('Fusionner ce groupe ? Les {{ g.drop_ids|length }} doublon(s) seront supprimés définitivement et leurs références transférées vers « {{ g.name }} » (#{{ g.keeper.id }}).')">
+                <input type="hidden" name="entity" value="{{ entity }}">
+                <input type="hidden" name="keep_id" value="{{ g.keeper.id }}">
+                <input type="hidden" name="drop_ids" value="{{ g.drop_ids|join(',') }}">
+                <button type="submit" class="btn btn-sm" style="background:#7b1fa2;color:#fff">🔗 Fusionner ce groupe</button>
+            </form>
+        </div>
+    </div>
+    {% endfor %}
+    {% else %}
+    <p style="text-align:center;color:#2e7d32;padding:18px;font-size:13px">✅ Aucun doublon détecté.</p>
+    {% endif %}
+{% endmacro %}
+
+<h2 style="font-size:16px;color:#1A7A6D;margin:20px 0 10px">👥 Clients {% if client_groups %}<span style="font-size:12px;color:#c53030">({{ client_groups|length }} groupe(s) de doublons)</span>{% endif %}</h2>
+{{ group_block('client', client_groups, 'name') }}
+
+<h2 style="font-size:16px;color:#1A7A6D;margin:26px 0 10px">🏭 Fournisseurs {% if supplier_groups %}<span style="font-size:12px;color:#c53030">({{ supplier_groups|length }} groupe(s) de doublons)</span>{% endif %}</h2>
+{{ group_block('supplier', supplier_groups, 'nom') }}
+
+{% endblock %}

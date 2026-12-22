@@ -54827,8 +54827,10 @@ def suivi_commercial_rapport(fmt):
 # ==================== FOURNISSEURS — DÉTECTION & FUSION DES DOUBLONS (v240) ====================
 
 def _fourn_norm(nom):
-    import re as _re
+    import re as _re, unicodedata as _u
     s = (nom or '').strip().lower()
+    # v275 : enlever les accents pour détecter « MÉRRADIS » == « MERRADIS »
+    s = ''.join(c for c in _u.normalize('NFD', s) if _u.category(c) != 'Mn')
     s = _re.sub(r'\s+', ' ', s)
     return s
 
@@ -56883,3 +56885,237 @@ def project_material_availability(pid):
         return redirect(f'/fiches-materiel/{fid}')
     flash("Disponibilité enregistrée.", "success")
     return redirect(f'/projects/{pid}')
+
+
+# ==================== v275 : NETTOYAGE DES DOUBLONS (clients + fournisseurs) ====================
+# Problème constaté : après fusion/suppression, des doublons restaient visibles.
+#  - Fournisseurs : la suppression normale est un simple archivage (is_active=0) et la liste
+#    affiche aussi les archivés → le doublon réapparaît. Ici on fusionne VRAIMENT (réattribution
+#    des achats/contrats puis suppression définitive).
+#  - Clients : variantes d'orthographe (espaces, casse, accents) ou doublons multiples (3+).
+# Détection par nom NORMALISÉ (trim + espaces + minuscules + sans accents) et réattribution
+# DYNAMIQUE de toutes les tables possédant la colonne de liaison (client_id / supplier_id).
+import unicodedata as _ud
+
+def _dedup_norm(s):
+    s = (s or '').strip().lower()
+    s = ''.join(c for c in _ud.normalize('NFD', s) if _ud.category(c) != 'Mn')
+    return ' '.join(s.split())
+
+_DEDUP_CFG = {
+    'client': {
+        'table': 'clients', 'name_col': 'name', 'fk_col': 'client_id',
+        'label': 'Clients', 'url': '/clients',
+        'fill_cols': ['contact_name', 'tel', 'email', 'address', 'notes', 'client_code'],
+    },
+    'supplier': {
+        'table': 'suppliers', 'name_col': 'nom', 'fk_col': 'supplier_id',
+        'label': 'Fournisseurs', 'url': '/fournisseurs',
+        'fill_cols': ['telephone', 'email', 'adresse', 'contact', 'notes'],
+    },
+}
+
+def _tables_with_col(conn, col, exclude=None):
+    """Toutes les tables (hors `exclude`) possédant la colonne `col`."""
+    out = []
+    try:
+        tabs = [r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()]
+    except Exception:
+        return out
+    for t in tabs:
+        if exclude and t == exclude:
+            continue
+        try:
+            cols = [c[1] for c in conn.execute("PRAGMA table_info(%s)" % t).fetchall()]
+            if col in cols:
+                out.append(t)
+        except Exception:
+            pass
+    return out
+
+def _dedup_count_refs(conn, cfg, ids):
+    """Nombre de références (toutes tables) pour chaque id."""
+    counts = {i: 0 for i in ids}
+    if not ids:
+        return counts
+    tabs = _tables_with_col(conn, cfg['fk_col'], exclude=cfg['table'])
+    ph = ','.join('?' * len(ids))
+    for t in tabs:
+        try:
+            rows = conn.execute(
+                "SELECT %s AS fk, COUNT(*) AS n FROM %s WHERE %s IN (%s) GROUP BY %s"
+                % (cfg['fk_col'], t, cfg['fk_col'], ph, cfg['fk_col']), tuple(ids)).fetchall()
+            for r in rows:
+                if r['fk'] in counts:
+                    counts[r['fk']] += r['n']
+        except Exception:
+            pass
+    return counts
+
+def _dedup_groups(conn, cfg):
+    """Retourne la liste des groupes de doublons (≥2 lignes de même nom normalisé)."""
+    try:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM %s" % cfg['table']).fetchall()]
+    except Exception:
+        return []
+    buckets = {}
+    for r in rows:
+        key = _dedup_norm(r.get(cfg['name_col']))
+        if not key:
+            continue
+        buckets.setdefault(key, []).append(r)
+    groups = []
+    for key, members in buckets.items():
+        if len(members) < 2:
+            continue
+        ids = [m['id'] for m in members]
+        refs = _dedup_count_refs(conn, cfg, ids)
+        for m in members:
+            m['_refs'] = refs.get(m['id'], 0)
+        # Keeper suggéré : le plus de références, puis le plus ancien (id le plus petit)
+        members.sort(key=lambda m: (-m['_refs'], m['id']))
+        keeper = members[0]
+        groups.append({
+            'key': key,
+            'name': keeper.get(cfg['name_col']),
+            'keeper': keeper,
+            'members': members,
+            'drop_ids': [m['id'] for m in members[1:]],
+            'total': len(members),
+        })
+    groups.sort(key=lambda g: (-g['total'], g['name'] or ''))
+    return groups
+
+def _dedup_merge(conn, cfg, keep_id, drop_ids):
+    """Réattribue toutes les références des doublons vers keep_id, complète les champs
+    vides du gardé depuis les doublons, puis supprime définitivement les doublons."""
+    drop_ids = [d for d in drop_ids if d and d != keep_id]
+    if not drop_ids:
+        return 0, 0
+    try:
+        conn.execute("PRAGMA foreign_keys=OFF")
+    except Exception:
+        pass
+    ph = ','.join('?' * len(drop_ids))
+    tabs = _tables_with_col(conn, cfg['fk_col'], exclude=cfg['table'])
+    moved = 0
+    for t in tabs:
+        try:
+            cur = conn.execute(
+                "UPDATE %s SET %s=? WHERE %s IN (%s)" % (t, cfg['fk_col'], cfg['fk_col'], ph),
+                [keep_id] + drop_ids)
+            moved += cur.rowcount or 0
+        except Exception:
+            pass
+    # Compléter les champs vides du gardé depuis les doublons
+    try:
+        keeper = dict(conn.execute("SELECT * FROM %s WHERE id=?" % cfg['table'], (keep_id,)).fetchone())
+        drops = [dict(r) for r in conn.execute(
+            "SELECT * FROM %s WHERE id IN (%s)" % (cfg['table'], ph), drop_ids).fetchall()]
+        updates = {}
+        for col in cfg['fill_cols']:
+            if col not in keeper:
+                continue
+            if keeper.get(col) in (None, '', 0):
+                for dd in drops:
+                    if dd.get(col) not in (None, '', 0):
+                        updates[col] = dd[col]
+                        break
+        if updates:
+            sets = ', '.join("%s=?" % c for c in updates)
+            conn.execute("UPDATE %s SET %s WHERE id=?" % (cfg['table'], sets),
+                         list(updates.values()) + [keep_id])
+    except Exception:
+        pass
+    # Supprimer définitivement les doublons
+    deleted = 0
+    try:
+        cur = conn.execute("DELETE FROM %s WHERE id IN (%s)" % (cfg['table'], ph), drop_ids)
+        deleted = cur.rowcount or 0
+    except Exception:
+        pass
+    return moved, deleted
+
+
+@app.route('/admin/doublons')
+@permission_required_any('admin', 'clients_edit', 'fournisseurs_edit')
+def doublons_page():
+    """v275 : page de nettoyage des doublons clients + fournisseurs."""
+    conn = _gdb()
+    data = {}
+    for ent, cfg in _DEDUP_CFG.items():
+        try:
+            data[ent] = _dedup_groups(conn, cfg)
+        except Exception:
+            data[ent] = []
+    conn.close()
+    return render_template('doublons.html', page='doublons',
+                           client_groups=data.get('client', []),
+                           supplier_groups=data.get('supplier', []),
+                           cfg=_DEDUP_CFG)
+
+
+@app.route('/admin/doublons/merge', methods=['POST'])
+@permission_required_any('admin', 'clients_edit', 'fournisseurs_edit')
+def doublons_merge():
+    """v275 : fusionne un groupe de doublons (keep_id + drop_ids)."""
+    entity = (request.form.get('entity') or '').strip()
+    cfg = _DEDUP_CFG.get(entity)
+    if not cfg:
+        flash("Entité inconnue", "error")
+        return redirect('/admin/doublons')
+    try:
+        keep_id = int(request.form.get('keep_id', 0))
+    except ValueError:
+        keep_id = 0
+    drop_ids = []
+    for x in (request.form.get('drop_ids') or '').split(','):
+        x = x.strip()
+        if x.isdigit():
+            drop_ids.append(int(x))
+    if not keep_id or not drop_ids:
+        flash("Sélection invalide", "error")
+        return redirect('/admin/doublons')
+    conn = _gdb()
+    moved, deleted = _dedup_merge(conn, cfg, keep_id, drop_ids)
+    conn.commit(); conn.close()
+    try:
+        u = get_user_by_id(session['user_id'])
+        log_activity(session['user_id'], u['full_name'] if u else '?', cfg['label'],
+                     f"Fusion doublons {cfg['label']} : gardé #{keep_id}, supprimé {drop_ids} ({moved} liens déplacés)",
+                     request.remote_addr)
+    except Exception:
+        pass
+    flash(f"✅ {deleted} doublon(s) fusionné(s) et supprimé(s) — {moved} référence(s) transférée(s).", "success")
+    return redirect('/admin/doublons')
+
+
+@app.route('/admin/doublons/merge-all', methods=['POST'])
+@permission_required_any('admin', 'clients_edit', 'fournisseurs_edit')
+def doublons_merge_all():
+    """v275 : fusionne automatiquement TOUS les groupes de doublons d'une entité."""
+    entity = (request.form.get('entity') or '').strip()
+    cfg = _DEDUP_CFG.get(entity)
+    if not cfg:
+        flash("Entité inconnue", "error")
+        return redirect('/admin/doublons')
+    conn = _gdb()
+    groups = _dedup_groups(conn, cfg)
+    tot_del = 0; tot_moved = 0; tot_grp = 0
+    for g in groups:
+        moved, deleted = _dedup_merge(conn, cfg, g['keeper']['id'], g['drop_ids'])
+        tot_moved += moved; tot_del += deleted
+        if deleted:
+            tot_grp += 1
+    conn.commit(); conn.close()
+    try:
+        u = get_user_by_id(session['user_id'])
+        log_activity(session['user_id'], u['full_name'] if u else '?', cfg['label'],
+                     f"Fusion AUTO de tous les doublons {cfg['label']} : {tot_grp} groupe(s), {tot_del} supprimé(s)",
+                     request.remote_addr)
+    except Exception:
+        pass
+    flash(f"✅ {tot_grp} groupe(s) nettoyé(s) — {tot_del} doublon(s) supprimé(s), {tot_moved} référence(s) transférée(s).", "success")
+    return redirect('/admin/doublons')
