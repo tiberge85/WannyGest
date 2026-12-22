@@ -54531,6 +54531,39 @@ def suivi_commercial_performance():
                            perf=perf, annee=annee, fmt=_visa_fmt,
                            annees=list(range(cur + 1, cur - 4, -1)))
 
+@app.route('/suivi-commercial/ventes')
+@permission_required_any('proforma_edit', 'proforma_view', 'commercial', 'responsable_commercial', 'comptabilite', 'admin')
+def suivi_commercial_ventes():
+    """v269 : registre des ventes (feuille « Ventes » de l'Excel) — devis validés (accepté)."""
+    try: annee = int(request.args.get('annee') or datetime.now().year)
+    except Exception: annee = datetime.now().year
+    commercial = (request.args.get('commercial') or '').strip()
+    conn = _gdb()
+    users_map = {u['id']: u['full_name'] for u in conn.execute("SELECT id, full_name FROM users").fetchall()}
+    rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM devis WHERE status='accepte' ORDER BY COALESCE(signed_at, issue_date, created_at) DESC").fetchall()]
+    conn.close()
+    ventes = []; total = 0
+    commerciaux = set()
+    for r in rows:
+        dt = (r.get('signed_at') or r.get('issue_date') or r.get('created_at') or '')[:10]
+        try: y = int(dt[:4])
+        except Exception: y = None
+        com = _suivi_commercial_name(r, users_map)
+        commerciaux.add(com or '—')
+        if annee and y != annee:
+            continue
+        if commercial and (com or '').lower() != commercial.lower():
+            continue
+        m = _visa_num(r.get('total_ttc'))
+        total += m
+        ventes.append({'date': dt, 'reference': r.get('reference'), 'client': r.get('client_name'),
+                       'objet': r.get('objet'), 'commercial': com, 'montant': m})
+    cur = datetime.now().year
+    return render_template('suivi_ventes.html', page='suivi_commercial', ventes=ventes, total=total,
+                           annee=annee, annees=list(range(cur + 1, cur - 4, -1)),
+                           commerciaux=sorted(commerciaux), f_commercial=commercial, fmt=_visa_fmt)
+
 @app.route('/suivi-commercial/objectifs')
 @permission_required_any('proforma_edit', 'responsable_commercial', 'comptabilite', 'admin')
 def suivi_commercial_objectifs():
@@ -56059,3 +56092,391 @@ def _fm_autocreate(conn, project_id):
     except Exception:
         pass
     return fid
+
+
+# ==================== v267 : MODULE BONS (entretien, dépannage, livraison, sortie/entrée matériel) ====================
+BON_TYPES = {
+    'entretien': {'label': "Bon d'entretien", 'icon': '🧰', 'prefix': 'ENT',
+                  'tiers_label': 'Client', 'lines_label': 'Équipements / prestations',
+                  'emetteur': 'Technicien', 'receveur': 'Client'},
+    'depannage': {'label': "Bon de dépannage", 'icon': '🔧', 'prefix': 'DEP',
+                  'tiers_label': 'Client', 'lines_label': 'Pièces remplacées / interventions',
+                  'emetteur': 'Technicien', 'receveur': 'Client'},
+    'livraison': {'label': "Bon de livraison", 'icon': '🚚', 'prefix': 'LIV',
+                  'tiers_label': 'Client / destinataire', 'lines_label': 'Matériel livré',
+                  'emetteur': 'Livreur', 'receveur': 'Réceptionnaire'},
+    'sortie':    {'label': "Bon de sortie matériel", 'icon': '📤', 'prefix': 'SOR',
+                  'tiers_label': 'Destination / projet', 'lines_label': 'Matériel sorti',
+                  'emetteur': 'Magasin', 'receveur': 'Demandeur'},
+    'entree':    {'label': "Bon d'entrée matériel", 'icon': '📥', 'prefix': 'ENT-M',
+                  'tiers_label': 'Provenance', 'lines_label': 'Matériel entré',
+                  'emetteur': 'Remettant', 'receveur': 'Magasin'},
+    'demontage': {'label': "Bon de démontage", 'icon': '🪛', 'prefix': 'DEM',
+                  'tiers_label': 'Site / client', 'lines_label': 'Matériel démonté',
+                  'emetteur': 'Technicien', 'receveur': 'Client / responsable'},
+    'remontage': {'label': "Bon de remontage", 'icon': '🔩', 'prefix': 'REM',
+                  'tiers_label': 'Site / client', 'lines_label': 'Matériel remonté / réinstallé',
+                  'emetteur': 'Technicien', 'receveur': 'Client / responsable'},
+}
+_BON_STATUTS = {
+    'brouillon': ('Brouillon', '#9e9e9e'),
+    'emis':      ('Émis', '#1565c0'),
+    'signe':     ('Signé', '#2e7d32'),
+    'cloture':   ('Clôturé', '#455a64'),
+}
+
+def _ensure_bons(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS bons (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        type TEXT, numero TEXT, status TEXT DEFAULT 'brouillon',
+        client_id INTEGER, client_name TEXT, tiers TEXT,
+        project_id INTEGER, project_title TEXT, reference_liee TEXT,
+        date_bon TEXT, technicien TEXT, demandeur TEXT, responsable TEXT,
+        objet TEXT, observation TEXT, notes TEXT,
+        sig_emetteur TEXT, sig_emetteur_at TEXT, sig_receveur TEXT, sig_receveur_at TEXT,
+        created_by INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS bons_lignes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, bon_id INTEGER,
+        designation TEXT, reference TEXT, qte REAL DEFAULT 0, unite TEXT,
+        observation TEXT, sort_order INTEGER DEFAULT 0)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS bons_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, bon_id INTEGER, user_id INTEGER,
+        user_name TEXT, action TEXT, detail TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    # v268 : images de signature (tracées au doigt sur smartphone)
+    for _c in ('sig_emetteur_data', 'sig_receveur_data'):
+        try: conn.execute("ALTER TABLE bons ADD COLUMN %s TEXT" % _c)
+        except Exception: pass
+    conn.commit()
+
+def _bon_user_name():
+    try:
+        u = get_user_by_id(session.get('user_id'))
+        return (u['full_name'] if u else '') or 'Utilisateur'
+    except Exception:
+        return 'Utilisateur'
+
+def _bon_num(conn, typ):
+    pref = BON_TYPES.get(typ, {}).get('prefix', 'BON')
+    ymd = datetime.now().strftime('%Y%m%d')
+    n = conn.execute("SELECT COUNT(*) FROM bons WHERE type=?", (typ,)).fetchone()[0] + 1
+    while True:
+        numero = "BON-%s-%s-%03d" % (pref, ymd, n)
+        if not conn.execute("SELECT 1 FROM bons WHERE numero=?", (numero,)).fetchone():
+            return numero
+        n += 1
+
+def _bon_log(conn, bon_id, action, detail=''):
+    try:
+        conn.execute("INSERT INTO bons_history (bon_id, user_id, user_name, action, detail, created_at) VALUES (?,?,?,?,?,?)",
+                     (bon_id, session.get('user_id'), _bon_user_name(), action, detail, datetime.now().isoformat()))
+    except Exception:
+        pass
+
+def _bon_load(conn, bon_id):
+    r = conn.execute("SELECT * FROM bons WHERE id=?", (bon_id,)).fetchone()
+    if not r:
+        return (None, [], [])
+    bon = dict(r)
+    lignes = [dict(x) for x in conn.execute(
+        "SELECT * FROM bons_lignes WHERE bon_id=? ORDER BY sort_order, id", (bon_id,)).fetchall()]
+    hist = [dict(x) for x in conn.execute(
+        "SELECT * FROM bons_history WHERE bon_id=? ORDER BY id DESC", (bon_id,)).fetchall()]
+    return (bon, lignes, hist)
+
+_BON_PERMS = ('bons', 'interventions', 'tech', 'centre_technique', 'section_tech',
+              'mg_gestion', 'mg_view', 'resp_projet', 'section_projets', 'livraison_intervention', 'admin')
+
+@app.route('/bons')
+@permission_required_any(*_BON_PERMS)
+def bons_list():
+    conn = _gdb(); _ensure_bons(conn)
+    f_type = (request.args.get('type') or '').strip()
+    f_statut = (request.args.get('statut') or '').strip()
+    q = (request.args.get('q') or '').strip()
+    sql = "SELECT * FROM bons WHERE 1=1"; args = []
+    if f_type in BON_TYPES: sql += " AND type=?"; args.append(f_type)
+    if f_statut in _BON_STATUTS: sql += " AND status=?"; args.append(f_statut)
+    if q:
+        sql += " AND (COALESCE(numero,'')||' '||COALESCE(client_name,'')||' '||COALESCE(tiers,'')||' '||COALESCE(objet,'') LIKE ?)"
+        args.append('%' + q + '%')
+    sql += " ORDER BY id DESC LIMIT 500"
+    rows = [dict(r) for r in conn.execute(sql, args).fetchall()]
+    conn.close()
+    for b in rows:
+        meta = BON_TYPES.get(b.get('type'), {})
+        b['type_label'] = meta.get('label', b.get('type'))
+        b['type_icon'] = meta.get('icon', '📋')
+        st = _BON_STATUTS.get(b.get('status') or 'brouillon', ('?', '#888'))
+        b['statut_label'] = st[0]; b['statut_color'] = st[1]
+    return render_template('bons.html', mode='list', page='bons', bons=rows,
+                           bon_types=BON_TYPES, statuts=_BON_STATUTS,
+                           f_type=f_type, f_statut=f_statut, f_q=q)
+
+@app.route('/bons/new', methods=['GET', 'POST'])
+@permission_required_any(*_BON_PERMS)
+def bons_new():
+    conn = _gdb(); _ensure_bons(conn)
+    if request.method == 'POST':
+        typ = (request.form.get('type') or '').strip()
+        if typ not in BON_TYPES:
+            conn.close(); flash("Type de bon invalide", "error"); return redirect('/bons/new')
+        numero = _bon_num(conn, typ)
+        cid = request.form.get('client_id')
+        cid = int(cid) if (cid or '').isdigit() else None
+        cur = conn.execute("""INSERT INTO bons
+            (type, numero, status, client_id, client_name, tiers, project_title, reference_liee,
+             date_bon, technicien, demandeur, responsable, objet, observation, notes, created_by, created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (typ, numero, 'brouillon', cid,
+             (request.form.get('client_name') or '').strip(), (request.form.get('tiers') or '').strip(),
+             (request.form.get('project_title') or '').strip(), (request.form.get('reference_liee') or '').strip(),
+             (request.form.get('date_bon') or datetime.now().strftime('%Y-%m-%d')),
+             (request.form.get('technicien') or '').strip(), (request.form.get('demandeur') or '').strip(),
+             (request.form.get('responsable') or '').strip(), (request.form.get('objet') or '').strip(),
+             (request.form.get('observation') or '').strip(), (request.form.get('notes') or '').strip(),
+             session.get('user_id'), datetime.now().isoformat()))
+        bid = cur.lastrowid
+        _bon_save_lignes(conn, bid, request.form)
+        _bon_log(conn, bid, 'Création', "%s %s" % (BON_TYPES[typ]['label'], numero))
+        conn.commit(); conn.close()
+        flash("✅ %s %s créé." % (BON_TYPES[typ]['label'], numero), "success")
+        return redirect('/bons/' + str(bid))
+    # GET
+    typ = (request.args.get('type') or '').strip()
+    clients = []
+    try:
+        clients = [dict(r) for r in conn.execute("SELECT id, name FROM clients ORDER BY name").fetchall()]
+    except Exception:
+        clients = []
+    conn.close()
+    return render_template('bons.html', mode='new', page='bons', bon_types=BON_TYPES,
+                           sel_type=(typ if typ in BON_TYPES else ''), clients=clients,
+                           today=datetime.now().strftime('%Y-%m-%d'))
+
+def _bon_save_lignes(conn, bid, form):
+    """Enregistre les lignes (remplace tout) — tolère les index non continus."""
+    import re as _re_b
+    idxs = set()
+    for k in form.keys():
+        m = _re_b.match(r'ligne_(\d+)_(?:designation|reference|qte|unite|observation)$', k)
+        if m: idxs.add(int(m.group(1)))
+    conn.execute("DELETE FROM bons_lignes WHERE bon_id=?", (bid,))
+    order = 0
+    for i in sorted(idxs):
+        desig = (form.get('ligne_%d_designation' % i) or '').strip()
+        obs = (form.get('ligne_%d_observation' % i) or '').strip()
+        try: qte = float((form.get('ligne_%d_qte' % i) or '0').replace(',', '.') or 0)
+        except Exception: qte = 0
+        if not desig and qte == 0 and not obs:
+            continue
+        conn.execute("""INSERT INTO bons_lignes (bon_id, designation, reference, qte, unite, observation, sort_order)
+            VALUES (?,?,?,?,?,?,?)""",
+            (bid, desig, (form.get('ligne_%d_reference' % i) or '').strip(), qte,
+             (form.get('ligne_%d_unite' % i) or '').strip(), obs, order))
+        order += 1
+
+@app.route('/bons/<int:bid>')
+@permission_required_any(*_BON_PERMS)
+def bons_view(bid):
+    conn = _gdb(); _ensure_bons(conn)
+    bon, lignes, hist = _bon_load(conn, bid)
+    conn.close()
+    if not bon:
+        flash("Bon introuvable", "error"); return redirect('/bons')
+    meta = BON_TYPES.get(bon.get('type'), {})
+    st = _BON_STATUTS.get(bon.get('status') or 'brouillon', ('?', '#888'))
+    bon['statut_label'] = st[0]; bon['statut_color'] = st[1]
+    locked = (bon.get('status') == 'cloture')
+    return render_template('bons.html', mode='form', page='bons', bon=bon, lignes=lignes,
+                           hist=hist, meta=meta, bon_types=BON_TYPES, statuts=_BON_STATUTS, locked=locked)
+
+@app.route('/bons/<int:bid>/save', methods=['POST'])
+@permission_required_any(*_BON_PERMS)
+def bons_save(bid):
+    conn = _gdb(); _ensure_bons(conn)
+    bon, _l, _h = _bon_load(conn, bid)
+    if not bon:
+        conn.close(); flash("Bon introuvable", "error"); return redirect('/bons')
+    if bon.get('status') == 'cloture':
+        conn.close(); flash("Bon clôturé — rouvrez-le pour le modifier.", "error"); return redirect('/bons/' + str(bid))
+    conn.execute("""UPDATE bons SET client_name=?, tiers=?, project_title=?, reference_liee=?, date_bon=?,
+        technicien=?, demandeur=?, responsable=?, objet=?, observation=?, notes=?, updated_at=? WHERE id=?""",
+        ((request.form.get('client_name') or '').strip(), (request.form.get('tiers') or '').strip(),
+         (request.form.get('project_title') or '').strip(), (request.form.get('reference_liee') or '').strip(),
+         (request.form.get('date_bon') or '').strip(), (request.form.get('technicien') or '').strip(),
+         (request.form.get('demandeur') or '').strip(), (request.form.get('responsable') or '').strip(),
+         (request.form.get('objet') or '').strip(), (request.form.get('observation') or '').strip(),
+         (request.form.get('notes') or '').strip(), datetime.now().isoformat(), bid))
+    _bon_save_lignes(conn, bid, request.form)
+    # passage auto brouillon -> émis dès qu'il y a du contenu
+    if (bon.get('status') or 'brouillon') == 'brouillon':
+        conn.execute("UPDATE bons SET status='emis' WHERE id=?", (bid,))
+    _bon_log(conn, bid, 'Modification', '')
+    conn.commit(); conn.close()
+    flash("Bon enregistré.", "success")
+    return redirect('/bons/' + str(bid))
+
+@app.route('/bons/<int:bid>/sign', methods=['POST'])
+@permission_required_any(*_BON_PERMS)
+def bons_sign(bid):
+    role = (request.form.get('role') or '').strip()   # emetteur / receveur
+    nom = (request.form.get('nom') or '').strip() or _bon_user_name()
+    sig_img = (request.form.get('signature_data') or '').strip()   # v268 : image tracée (data:image/png…)
+    if not sig_img.startswith('data:image'):
+        sig_img = None
+    conn = _gdb(); _ensure_bons(conn)
+    bon, _l, _h = _bon_load(conn, bid)
+    if not bon:
+        conn.close(); flash("Bon introuvable", "error"); return redirect('/bons')
+    now = datetime.now().strftime('%d/%m/%Y %H:%M')
+    if role == 'emetteur':
+        conn.execute("UPDATE bons SET sig_emetteur=?, sig_emetteur_at=?, sig_emetteur_data=? WHERE id=?", (nom, now, sig_img, bid))
+    elif role == 'receveur':
+        conn.execute("UPDATE bons SET sig_receveur=?, sig_receveur_at=?, sig_receveur_data=? WHERE id=?", (nom, now, sig_img, bid))
+    # si les deux signatures sont là → statut signé
+    bon, _l, _h = _bon_load(conn, bid)
+    if bon.get('sig_emetteur') and bon.get('sig_receveur') and bon.get('status') != 'cloture':
+        conn.execute("UPDATE bons SET status='signe' WHERE id=?", (bid,))
+    _bon_log(conn, bid, 'Signature', "%s : %s" % (role, nom))
+    conn.commit(); conn.close()
+    flash("Signature enregistrée.", "success")
+    return redirect('/bons/' + str(bid))
+
+@app.route('/bons/<int:bid>/cloturer', methods=['POST'])
+@permission_required_any(*_BON_PERMS)
+def bons_cloturer(bid):
+    conn = _gdb(); _ensure_bons(conn)
+    conn.execute("UPDATE bons SET status='cloture', updated_at=? WHERE id=?", (datetime.now().isoformat(), bid))
+    _bon_log(conn, bid, 'Clôture', '')
+    conn.commit(); conn.close()
+    flash("Bon clôturé.", "success")
+    return redirect('/bons/' + str(bid))
+
+@app.route('/bons/<int:bid>/rouvrir', methods=['POST'])
+@permission_required_any(*_BON_PERMS)
+def bons_rouvrir(bid):
+    conn = _gdb(); _ensure_bons(conn)
+    conn.execute("UPDATE bons SET status='emis', updated_at=? WHERE id=?", (datetime.now().isoformat(), bid))
+    _bon_log(conn, bid, 'Réouverture', '')
+    conn.commit(); conn.close()
+    flash("Bon rouvert.", "success")
+    return redirect('/bons/' + str(bid))
+
+@app.route('/bons/<int:bid>/delete', methods=['POST'])
+@permission_required_any(*_BON_PERMS)
+def bons_delete(bid):
+    conn = _gdb(); _ensure_bons(conn)
+    conn.execute("DELETE FROM bons_lignes WHERE bon_id=?", (bid,))
+    conn.execute("DELETE FROM bons WHERE id=?", (bid,))
+    conn.commit(); conn.close()
+    flash("Bon supprimé.", "success")
+    return redirect('/bons')
+
+@app.route('/bons/<int:bid>/pdf')
+@permission_required_any(*_BON_PERMS)
+def bons_pdf(bid):
+    conn = _gdb(); _ensure_bons(conn)
+    bon, lignes, _h = _bon_load(conn, bid)
+    conn.close()
+    if not bon:
+        flash("Bon introuvable", "error"); return redirect('/bons')
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.lib.colors import HexColor, white
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.enums import TA_CENTER, TA_LEFT
+    meta = BON_TYPES.get(bon.get('type'), {'label': 'Bon', 'tiers_label': 'Tiers',
+                                           'lines_label': 'Articles', 'emetteur': 'Émetteur', 'receveur': 'Receveur'})
+    GREEN = HexColor('#1A7A6D')
+    export_dir = os.path.join(app.config['UPLOAD_FOLDER'], 'bons')
+    os.makedirs(export_dir, exist_ok=True)
+    out = os.path.join(export_dir, "%s.pdf" % (bon.get('numero') or ('bon_%d' % bid)))
+    doc = SimpleDocTemplate(out, pagesize=A4, topMargin=16*mm, bottomMargin=16*mm, leftMargin=16*mm, rightMargin=16*mm)
+    story = []
+    h1 = ParagraphStyle('h1', fontSize=16, fontName='Helvetica-Bold', textColor=GREEN, alignment=TA_CENTER)
+    sub = ParagraphStyle('sub', fontSize=9, textColor=HexColor('#555'), alignment=TA_CENTER)
+    lbl = ParagraphStyle('lbl', fontSize=9, textColor=HexColor('#666'))
+    val = ParagraphStyle('val', fontSize=10, fontName='Helvetica-Bold', textColor=HexColor('#222'))
+    logo_r = next((os.path.join(BASE_DIR, n) for n in ["logo_ramya.png", "logo_wannygest.png"]
+                   if os.path.exists(os.path.join(BASE_DIR, n))), None)
+    if logo_r:
+        try:
+            from reportlab.platypus import Image as _Img
+            story.append(_Img(logo_r, width=42*mm, height=18*mm))
+        except Exception:
+            pass
+    story.append(Paragraph("RAMYA TECHNOLOGIE & INNOVATION", sub))
+    story.append(Spacer(1, 6))
+    story.append(Paragraph("%s %s" % (meta.get('icon', ''), meta['label'].upper()), h1))
+    story.append(Paragraph("N° %s — %s" % (bon.get('numero', ''), bon.get('date_bon', '')), sub))
+    story.append(Spacer(1, 10))
+
+    def row(a, b): return [Paragraph(a, lbl), Paragraph((b or '—'), val)]
+    info = [
+        row(meta['tiers_label'] + ' :', bon.get('client_name') or bon.get('tiers')),
+        row('Projet / objet :', bon.get('project_title') or bon.get('objet')),
+        row('Référence liée :', bon.get('reference_liee')),
+        row(meta['emetteur'] + ' :', bon.get('technicien') or bon.get('responsable')),
+        row('Demandeur / ' + meta['receveur'] + ' :', bon.get('demandeur')),
+    ]
+    t = Table(info, colWidths=[45*mm, 133*mm])
+    t.setStyle(TableStyle([('VALIGN', (0,0), (-1,-1), 'TOP'),
+                           ('BOTTOMPADDING', (0,0), (-1,-1), 4), ('TOPPADDING', (0,0), (-1,-1), 2)]))
+    story.append(t)
+    story.append(Spacer(1, 10))
+
+    # lignes
+    th = ParagraphStyle('th', fontSize=9, fontName='Helvetica-Bold', textColor=white)
+    td = ParagraphStyle('td', fontSize=9, textColor=HexColor('#222'))
+    data = [[Paragraph('#', th), Paragraph('Désignation', th), Paragraph('Réf.', th),
+             Paragraph('Qté', th), Paragraph('Unité', th), Paragraph('Observation', th)]]
+    for i, l in enumerate(lignes, 1):
+        qte = l.get('qte') or 0
+        qte = int(qte) if float(qte) == int(qte) else qte
+        data.append([Paragraph(str(i), td), Paragraph(l.get('designation') or '', td),
+                     Paragraph(l.get('reference') or '', td), Paragraph(str(qte), td),
+                     Paragraph(l.get('unite') or '', td), Paragraph(l.get('observation') or '', td)])
+    if len(data) == 1:
+        data.append([Paragraph('', td)] * 6)
+    lt = Table(data, colWidths=[8*mm, 60*mm, 24*mm, 16*mm, 18*mm, 52*mm])
+    lt.setStyle(TableStyle([
+        ('BACKGROUND', (0,0), (-1,0), GREEN),
+        ('GRID', (0,0), (-1,-1), 0.4, HexColor('#cfd8d5')),
+        ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
+        ('TOPPADDING', (0,0), (-1,-1), 4), ('BOTTOMPADDING', (0,0), (-1,-1), 4),
+        ('ROWBACKGROUNDS', (0,1), (-1,-1), [white, HexColor('#f5f8f7')]),
+    ]))
+    story.append(lt)
+    story.append(Spacer(1, 10))
+    if bon.get('observation'):
+        story.append(Paragraph("<b>Observations :</b> " + str(bon.get('observation')), td))
+        story.append(Spacer(1, 10))
+
+    # signatures (avec image tracée au doigt si disponible)
+    from reportlab.platypus import Image as _SImg
+    import base64 as _b64, io as _io
+    def _sig_cell(role_label, nom, at, data):
+        cell = [Paragraph("<b>%s</b>" % role_label, td)]
+        if data and isinstance(data, str) and data.startswith('data:image'):
+            try:
+                raw = _b64.b64decode(data.split(',', 1)[1])
+                cell.append(_SImg(_io.BytesIO(raw), width=55*mm, height=20*mm))
+            except Exception:
+                cell.append(Paragraph('…………………………', td))
+        else:
+            cell.append(Spacer(1, 16))
+            cell.append(Paragraph(nom or '…………………………', td))
+        cell.append(Paragraph("<font size=8 color='#888'>%s%s</font>" % (
+            (nom + ' — ') if (data and nom) else '', at or ''), td))
+        return cell
+    sig = [[_sig_cell(meta['emetteur'], bon.get('sig_emetteur'), bon.get('sig_emetteur_at'), bon.get('sig_emetteur_data')),
+            _sig_cell(meta['receveur'], bon.get('sig_receveur'), bon.get('sig_receveur_at'), bon.get('sig_receveur_data'))]]
+    st = Table(sig, colWidths=[89*mm, 89*mm])
+    st.setStyle(TableStyle([('BOX', (0,0), (-1,-1), 0.4, HexColor('#cfd8d5')),
+                            ('INNERGRID', (0,0), (-1,-1), 0.4, HexColor('#cfd8d5')),
+                            ('TOPPADDING', (0,0), (-1,-1), 18), ('BOTTOMPADDING', (0,0), (-1,-1), 10),
+                            ('LEFTPADDING', (0,0), (-1,-1), 10)]))
+    story.append(st)
+    doc.build(story)
+    return send_file(out, as_attachment=True, download_name="%s.pdf" % (bon.get('numero') or ('bon_%d' % bid)))

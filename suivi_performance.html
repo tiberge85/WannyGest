@@ -12,6 +12,7 @@
             {% for y in annees %}<option value="{{ y }}" {% if y == annee %}selected{% endif %}>{{ y }}</option>{% endfor %}
         </select>
     </form>
+    <a href="/suivi-commercial/ventes?annee={{ annee }}" class="btn btn-outline btn-sm">💰 Suivi des ventes</a>
     <a href="/suivi-commercial/objectifs-mensuels?annee={{ annee }}" class="btn btn-outline btn-sm">🎯 Objectifs mensuels</a>
     <a href="/suivi-commercial/objectifs" class="btn btn-outline btn-sm">👥 Équipe & objectifs</a>
 </div>
