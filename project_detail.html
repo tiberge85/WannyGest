@@ -173,7 +173,7 @@
             <a href="/projects/{{ project.id }}/bon-livraison.pdf" target="_blank" class="btn btn-outline btn-sm" style="color:#1976d2">📄 Bon de livraison</a>
             <a href="/projects/{{ project.id }}/abe.pdf" target="_blank" class="btn btn-outline btn-sm" style="color:#2e7d32">📄 ABE</a>
         </div>
-        <p style="font-size:12px;color:#666;margin-bottom:8px"><strong>La comptabilité</strong> facture le solde ({{ '{:,.0f}'.format(project.solde_amount or 0) }} F).</p>
+        <p style="font-size:12px;color:#666;margin-bottom:8px"><strong>La comptabilité</strong> facture le solde{% if can_view_costs %} ({{ '{:,.0f}'.format(project.solde_amount or 0) }} F){% endif %}.</p>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
             <form method="post" action="/projects/{{ project.id }}/advance" style="display:inline">
                 <input type="hidden" name="to_status" value="attente_solde">
@@ -186,7 +186,7 @@
         </div>
 
     {% elif project.status == 'attente_solde' %}
-        <p style="font-size:13px;color:#e8672a">⏳ <strong>La comptabilité</strong> attend le paiement du solde ({{ '{:,.0f}'.format(project.solde_amount or 0) }} F).</p>
+        <p style="font-size:13px;color:#e8672a">⏳ <strong>La comptabilité</strong> attend le paiement du solde{% if can_view_costs %} ({{ '{:,.0f}'.format(project.solde_amount or 0) }} F){% endif %}.</p>
         <form method="post" action="/projects/{{ project.id }}/advance">
             <input type="hidden" name="to_status" value="solde">
             <button type="submit" class="btn" style="background:#2e7d32;color:#fff">💰 Solde encaissé</button>
@@ -274,9 +274,19 @@
 
 {% set can_dispo = ('project_material' in permissions) and project.status not in ('cloture',) %}
 <div class="card" style="margin-bottom:14px">
-    <div class="card-header"><h3 style="margin:0;font-size:14px">📦 Matériel ({{ project.materials|length }})</h3>
+    <div class="card-header" style="flex-wrap:wrap;gap:6px"><h3 style="margin:0;font-size:14px">📦 Matériel ({{ project.materials|length }})</h3>
+        {% if can_dispo and project.devis_id %}
+        <form method="post" action="/projects/{{ project.id }}/material/import-devis" style="display:inline">
+            <button type="submit" class="btn btn-outline btn-sm" style="font-size:11px" title="Importer les lignes du devis {{ project.devis_reference }}">⬇️ Importer du devis</button>
+        </form>
+        {% endif %}
         {% if project.status not in ('cloture',) %}<button class="btn btn-outline btn-sm" onclick="document.getElementById('addMatM').classList.add('active')">+ Ajouter</button>{% endif %}
     </div>
+    {% if can_dispo and project.devis_id and not project.materials %}
+    <div style="background:#fff8e1;border-bottom:1px solid #f0e0a8;padding:8px 10px;font-size:11px;color:#7a5a00">
+        ℹ️ Un devis est rattaché ({{ project.devis_reference }}) mais la liste matériel est vide. Cliquez sur <b>⬇️ Importer du devis</b> pour la remplir depuis le devis.
+    </div>
+    {% endif %}
     <div class="card-body" style="padding:0">
     {% if can_dispo and project.materials %}
     <div style="background:#eef6f4;border-bottom:1px solid #d5e8e4;padding:8px 10px;font-size:11px;color:#1A7A6D">
@@ -291,7 +301,7 @@
             <th style="padding:8px;text-align:left;font-size:11px">Désignation</th>
             <th style="font-size:11px;text-align:center">Qté demandée</th>
             <th style="font-size:11px;text-align:center">Stock dispo</th>
-            <th style="font-size:11px;text-align:right">Prix unitaire</th>
+            {% if can_view_costs %}<th style="font-size:11px;text-align:right">Prix unitaire</th>{% endif %}
             <th style="font-size:11px;text-align:center">État</th>
             <th></th>
         </tr></thead>
@@ -306,9 +316,9 @@
                     <span style="font-weight:700;color:{% if m.stock_actuel and m.stock_actuel >= m.quantity %}#2e7d32{% elif m.stock_actuel and m.stock_actuel > 0 %}#e8672a{% else %}#c53030{% endif %}">{{ m.stock_actuel or 0 }}</span>
                 {% else %}<span style="color:#888;font-size:10px">—</span>{% endif %}
             </td>
-            <td style="text-align:right;font-size:11px;color:#666">
+            {% if can_view_costs %}<td style="text-align:right;font-size:11px;color:#666">
                 {% if m.article_prix %}{{ '{:,.0f}'.format(m.article_prix).replace(',', ' ') }} F{% else %}—{% endif %}
-            </td>
+            </td>{% endif %}
             <td style="text-align:center">
                 {% if m.reserved %}<span style="background:#e8f5e9;color:#2e7d32;padding:2px 6px;border-radius:8px;font-size:10px;font-weight:600">✅ Réservé</span>
                 {% elif m.available %}<span style="background:#fff3e0;color:#e8672a;padding:2px 6px;border-radius:8px;font-size:10px;font-weight:600">✅ Disponible</span>
@@ -384,12 +394,11 @@
 
 <div class="card" style="margin-bottom:14px"><div class="card-body">
     <h3 style="margin:0 0 10px;font-size:14px;color:#1A7A6D">ℹ️ Informations
-    {% if not full_view %}<span style="background:#fff3e0;color:#7a4a00;font-size:9px;padding:2px 6px;border-radius:4px;margin-left:6px">🔒 Vue limitée</span>{% endif %}
+    {% if not can_view_costs %}<span style="background:#fff3e0;color:#7a4a00;font-size:9px;padding:2px 6px;border-radius:4px;margin-left:6px">🔒 Montants masqués</span>{% endif %}
     </h3>
     <table style="width:100%;font-size:12px">
         <tr><td style="padding:4px 0;color:#888">Référence</td><td style="font-weight:700">{{ project.reference }}</td></tr>
         <tr><td style="padding:4px 0;color:#888">Client</td><td>{{ project.client_name or '-' }}</td></tr>
-        {% if full_view %}
         <tr><td style="padding:4px 0;color:#888;vertical-align:top">Devis</td><td>
             {% if project.devis_reference %}
                 📄 {{ project.devis_reference }}
@@ -406,7 +415,7 @@
                     <select name="devis_id" style="font-size:11px;padding:4px;max-width:210px">
                         <option value="">— Choisir un devis —</option>
                         {% for d in devis_available %}
-                        <option value="{{ d.id }}"{% if d.id == project.devis_id %} selected{% endif %}>{{ d.reference }}{% if d.client_name %} · {{ d.client_name }}{% endif %}{% if d.total_ttc %} · {{ '{:,.0f}'.format(d.total_ttc).replace(',', ' ') }} F{% endif %}</option>
+                        <option value="{{ d.id }}"{% if d.id == project.devis_id %} selected{% endif %}>{{ d.reference }}{% if d.client_name %} · {{ d.client_name }}{% endif %}{% if d.total_ttc and can_view_costs %} · {{ '{:,.0f}'.format(d.total_ttc).replace(',', ' ') }} F{% endif %}</option>
                         {% endfor %}
                     </select>
                     <button type="submit" class="btn btn-sm" style="background:#1A7A6D;color:#fff;font-size:10px">Rattacher</button>
@@ -415,6 +424,7 @@
             </div>
             {% endif %}
         </td></tr>
+        {% if can_view_costs %}
         <tr><td style="padding:4px 0;color:#888">Total</td><td><strong>{{ '{:,.0f}'.format(project.total_amount or 0) }} F</strong></td></tr>
         <tr><td style="padding:4px 0;color:#888">Acompte</td><td>{{ '{:,.0f}'.format(project.acompte_amount or 0) }} F</td></tr>
         <tr><td style="padding:4px 0;color:#888">Solde</td><td>{{ '{:,.0f}'.format(project.solde_amount or 0) }} F</td></tr>

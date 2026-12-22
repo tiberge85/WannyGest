@@ -29694,6 +29694,17 @@ def can_view_full_project(user_role):
     (financières, contractuelles, marges...). Les autres rôles voient une version limitée."""
     return user_role in PROJECT_FULL_VIEW_ROLES
 
+# v274 : visibilité des COÛTS/CHIFFRES sur le roadmap — réservée à l'administration.
+# Les autres rôles ayant accès au roadmap voient les infos utiles (client, étape, matériel,
+# dates, coordinateur...) mais PAS les montants (total, acompte, solde, prix unitaires).
+PROJECT_COST_VIEW_ROLES = ('admin', 'dg', 'directeur', 'rh',
+                           'comptable', 'comptabilite',
+                           'commercial')
+
+def can_view_project_costs(user_role):
+    """v274 : True si le rôle fait partie de l'administration autorisée à voir les montants."""
+    return user_role in PROJECT_COST_VIEW_ROLES
+
 
 def _project_log(project_id, event_type, from_status=None, to_status=None, comment=''):
     """Trace une action dans l'historique d'un projet."""
@@ -30650,7 +30661,8 @@ def projects_list():
     
     return render_template('projects.html', page='projects',
         projects=projects, stats=stats, status_filter=status_filter,
-        steps=PROJECT_STEPS, full_view=full_view, user_role=user_role)
+        steps=PROJECT_STEPS, full_view=full_view, user_role=user_role,
+        can_view_costs=can_view_project_costs(user_role))
 
 
 @app.route('/projects/new', methods=['GET', 'POST'])  # v136 : alias pour cohérence avec CRM Nouveau Projet
@@ -30889,7 +30901,8 @@ def project_detail(pid):
         project=p, steps=PROJECT_STEPS, status_info=PROJECT_STATUS_INFO,
         available_techs=available_techs, mg_equips=mg_equips,
         full_view=full_view, user_role=user_role,
-        source_report=source_report, devis_available=devis_available)
+        source_report=source_report, devis_available=devis_available,
+        can_view_costs=can_view_project_costs(user_role))
 
 
 @app.route('/projects/<int:pid>/rollback', methods=['POST'])
