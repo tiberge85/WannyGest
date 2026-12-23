@@ -56885,22 +56885,30 @@ def _fm_sync_from_materials(conn, pid, avail_ids):
     if status not in ('brouillon', None, ''):
         # Fiche déjà engagée : on ne reconstruit pas les lignes (préserve les signatures/suivi)
         return fid, status
-    mats = [dict(r) for r in conn.execute(
-        "SELECT id, material_name, quantity, reference FROM wf_project_materials WHERE project_id=? ORDER BY id",
-        (pid,)).fetchall()]
+    # v278c : la table wf_project_materials n'a PAS de colonne `reference`.
+    # On prend `material_actual` (matériel réel/posé) s'il est renseigné, sinon la désignation du devis.
+    _mcols = [c[1] for c in conn.execute("PRAGMA table_info(wf_project_materials)").fetchall()]
+    _has_actual = 'material_actual' in _mcols
+    _sel = "SELECT id, material_name, quantity%s FROM wf_project_materials WHERE project_id=? ORDER BY id" % (
+        ", material_actual" if _has_actual else "")
+    mats = [dict(r) for r in conn.execute(_sel, (pid,)).fetchall()]
     conn.execute("DELETE FROM fiche_materiel_lignes WHERE fiche_id=?", (fid,))
     for i, m in enumerate(mats):
         qn = m.get('quantity') or 0
         remis = qn if m['id'] in avail_ids else 0
         manq = (qn or 0) - (remis or 0)
+        desig = (m.get('material_actual') or '').strip() or (m.get('material_name') or '')
         try:
-            _ref = _fm_catalog_ref(conn, m.get('material_name') or '')
+            _ref = _fm_catalog_ref(conn, desig)
         except Exception:
-            _ref = m.get('reference') or ''
+            _ref = ''
+        obs = ''
+        if (m.get('material_actual') or '').strip() and (m.get('material_actual') or '').strip() != (m.get('material_name') or ''):
+            obs = 'Devis : %s' % (m.get('material_name') or '')
         conn.execute("""INSERT INTO fiche_materiel_lignes
             (fiche_id, designation, reference, qte_necessaire, qte_remise, qte_manquante, observation, sort_order)
             VALUES (?,?,?,?,?,?,?,?)""",
-            (fid, m.get('material_name') or '', _ref or '', qn, remis, manq, '', i))
+            (fid, desig, _ref or '', qn, remis, manq, obs, i))
     return fid, status
 
 
