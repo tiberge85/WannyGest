@@ -415,7 +415,7 @@
         <tr><td style="padding:4px 0;color:#888;vertical-align:top">Devis</td><td>
             {% if project.devis_reference %}
                 📄 {{ project.devis_reference }}
-                {% if project.devis_id %}<a href="/devis/{{ project.devis_id }}" style="font-size:10px;margin-left:4px">voir</a>{% endif %}
+                {% if project.devis_id %}<a href="/projects/{{ project.id }}/devis.pdf" target="_blank" style="font-size:10px;margin-left:4px">voir</a>{% endif %}
                 {% if 'project_material' in permissions or user_role in ('admin','dg','directeur','coordinateur','commercial') %}
                 <button type="button" onclick="document.getElementById('linkDevisBox').style.display='block';this.style.display='none'" style="margin-left:6px;font-size:10px;background:none;border:none;color:#1976d2;cursor:pointer;text-decoration:underline">changer</button>
                 {% endif %}
@@ -424,16 +424,24 @@
             {% endif %}
             {% if 'project_material' in permissions or user_role in ('admin','dg','directeur','coordinateur','commercial') %}
             <div id="linkDevisBox" style="{% if project.devis_reference %}display:none;{% endif %}margin-top:6px">
-                <form method="post" action="/projects/{{ project.id }}/link-devis" style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">
-                    <select name="devis_id" style="font-size:11px;padding:4px;max-width:210px">
-                        <option value="">— Choisir un devis —</option>
+                <form method="post" action="/projects/{{ project.id }}/link-devis">
+                    <input type="hidden" name="devis_id" id="ldId{{ project.id }}">
+                    <input type="text" id="ldSearch{{ project.id }}" onkeyup="ldFilter({{ project.id }})" onfocus="document.getElementById('ldList{{ project.id }}').style.display='block'" autocomplete="off" placeholder="🔍 Réf. ou client…" style="font-size:12px;padding:6px 8px;border:1.5px solid #cfe0db;border-radius:6px;width:240px">
+                    <div id="ldList{{ project.id }}" style="display:none;margin-top:3px;max-height:190px;overflow-y:auto;border:1.5px solid #e0e8e5;border-radius:7px;width:240px">
                         {% for d in devis_available %}
-                        <option value="{{ d.id }}"{% if d.id == project.devis_id %} selected{% endif %}>{{ d.reference }}{% if d.client_name %} · {{ d.client_name }}{% endif %}{% if d.total_ttc and can_view_costs %} · {{ '{:,.0f}'.format(d.total_ttc).replace(',', ' ') }} F{% endif %}</option>
+                        <div class="ld-opt" data-txt="{{ ((d.reference or '') ~ ' ' ~ (d.client_name or ''))|lower }}" onclick="ldPick({{ project.id }},'{{ d.id }}',this)" style="padding:6px 9px;cursor:pointer;font-size:12px;border-bottom:1px solid #f0f4f3">
+                            <b>{{ d.reference }}</b>{% if d.client_name %} · {{ d.client_name }}{% endif %}{% if d.total_ttc and can_view_costs %} · {{ '{:,.0f}'.format(d.total_ttc).replace(',', ' ') }} F{% endif %}
+                        </div>
                         {% endfor %}
-                    </select>
-                    <button type="submit" class="btn btn-sm" style="background:#1A7A6D;color:#fff;font-size:10px">Rattacher</button>
+                        {% if not devis_available %}<div style="padding:8px;font-size:11px;color:#999">Aucun devis disponible.</div>{% endif %}
+                    </div>
+                    <button type="submit" class="btn btn-sm" style="background:#1A7A6D;color:#fff;font-size:11px;margin-top:5px">Rattacher</button>
                 </form>
-                {% if not devis_available %}<div style="font-size:10px;color:#999;margin-top:3px">Aucun devis disponible (tous déjà rattachés).</div>{% endif %}
+                <div style="font-size:10px;color:#999;margin-top:3px">{{ devis_available|length }} devis disponible(s) — tapez une référence (ex. PRO-000019) ou un client, puis cliquez dessus.</div>
+                <script>
+                function ldFilter(pid){var q=(document.getElementById('ldSearch'+pid).value||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');var L=document.getElementById('ldList'+pid);L.style.display='block';L.querySelectorAll('.ld-opt').forEach(function(o){var t=(o.getAttribute('data-txt')||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'');o.style.display=t.indexOf(q)>-1?'':'none';});}
+                function ldPick(pid,id,el){document.getElementById('ldId'+pid).value=id;document.getElementById('ldSearch'+pid).value=el.textContent.trim().replace(/\s+/g,' ');el.parentNode.querySelectorAll('.ld-opt').forEach(function(o){o.style.background='';});el.style.background='#e8f5e9';el.parentNode.style.display='none';}
+                </script>
             </div>
             {% endif %}
         </td></tr>
