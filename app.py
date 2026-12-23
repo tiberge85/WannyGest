@@ -30032,6 +30032,8 @@ def get_project_by_id_full(pid):
         conn.close()
         return None
     p = dict(p)
+    try: _ensure_project_material_cols(conn)
+    except Exception: pass
     p['team'] = [dict(r) for r in conn.execute(
         "SELECT pt.*, u.full_name, u.username FROM wf_project_team pt "
         "LEFT JOIN users u ON pt.user_id = u.id WHERE pt.project_id=?", (pid,)).fetchall()]
@@ -56902,37 +56904,121 @@ def _fm_sync_from_materials(conn, pid, avail_ids):
     return fid, status
 
 
+def _ensure_project_material_cols(conn):
+    """v278 : colonne « matériel réel / posé » sur wf_project_materials (différent du devis)."""
+    try:
+        cols = [c[1] for c in conn.execute("PRAGMA table_info(wf_project_materials)").fetchall()]
+        if 'material_actual' not in cols:
+            conn.execute("ALTER TABLE wf_project_materials ADD COLUMN material_actual TEXT")
+    except Exception as _e:
+        print("[v278] ensure material_actual err: %s" % _e, flush=True)
+
+
+@app.route('/projects/<int:pid>/info/update', methods=['POST'])
+@project_access_required
+def project_info_update(pid):
+    """v278 : modifier Acompte, Solde, Date début, Fin prévue, Livré le."""
+    conn = _gdb()
+    proj = conn.execute("SELECT id, total_amount, acompte_amount, solde_amount FROM wf_projects WHERE id=?", (pid,)).fetchone()
+    if not proj:
+        conn.close()
+        flash("Projet introuvable", "error")
+        return redirect('/projects')
+    proj = dict(proj)
+    # Qui peut modifier les montants : rôles « administration » (can_view_project_costs)
+    user = get_user_by_id(session['user_id']) if session.get('user_id') else None
+    role = user['role'] if user else None
+    sets = []; params = []
+    if can_view_project_costs(role):
+        if 'acompte_amount' in request.form:
+            try: ac = float(request.form.get('acompte_amount') or 0)
+            except Exception: ac = proj.get('acompte_amount') or 0
+            sets.append("acompte_amount=?"); params.append(ac)
+        if 'solde_amount' in request.form and (request.form.get('solde_amount') or '').strip() != '':
+            try: so = float(request.form.get('solde_amount') or 0)
+            except Exception: so = None
+            if so is not None:
+                sets.append("solde_amount=?"); params.append(so)
+        elif 'acompte_amount' in request.form:
+            # Solde auto = total - acompte si non fourni
+            try:
+                sets.append("solde_amount=?"); params.append(float(proj.get('total_amount') or 0) - float(request.form.get('acompte_amount') or 0))
+            except Exception: pass
+    # Dates (tous les gestionnaires de projet)
+    for field in ('start_date', 'end_date_planned', 'delivery_date'):
+        if field in request.form:
+            val = (request.form.get(field) or '').strip()
+            sets.append("%s=?" % field); params.append(val or None)
+    if not sets:
+        conn.close()
+        flash("Aucune modification.", "info")
+        return redirect('/projects/%s' % pid)
+    params.append(pid)
+    try:
+        conn.execute("UPDATE wf_projects SET %s WHERE id=?" % ', '.join(sets), params)
+        conn.commit()
+    except Exception as e:
+        conn.close()
+        flash("Erreur : %s" % e, "error")
+        return redirect('/projects/%s' % pid)
+    conn.close()
+    _project_log(pid, 'info_update', None, None, "Informations projet modifiées (montants/dates)")
+    flash("✅ Informations mises à jour.", "success")
+    return redirect('/projects/%s' % pid)
+
+
 @app.route('/projects/<int:pid>/material/availability', methods=['POST'])
 @project_access_required
 def project_material_availability(pid):
-    """v273 : les Moyens généraux cochent le matériel disponible → MAJ des états + (re)génération
-    de la fiche matériel pré-remplie à partir de la liste matériel du projet."""
+    """v273/v278 : enregistre le « matériel réel / posé » de chaque ligne, met à jour la
+    disponibilité (Moyens généraux) et, sur demande, (re)génère la fiche matériel."""
     conn = _gdb()
+    _ensure_project_material_cols(conn)
     proj = conn.execute("SELECT id FROM wf_projects WHERE id=?", (pid,)).fetchone()
     if not proj:
         conn.close()
         flash("Projet introuvable", "error")
         return redirect('/projects')
+    action = (request.form.get('action') or 'save').strip()
+    has_avail = request.form.get('has_avail') in ('1', 'on', 'true', 'yes')
     mats = [dict(r) for r in conn.execute(
         "SELECT id FROM wf_project_materials WHERE project_id=?", (pid,)).fetchall()]
     avail_ids = set()
+    nb_real = 0
     for m in mats:
-        checked = request.form.get(f"avail_{m['id']}") in ('1', 'on', 'true', 'yes')
-        avail_ids.add(m['id']) if checked else None
-        conn.execute("UPDATE wf_project_materials SET available=?, reserved=? WHERE id=? AND project_id=?",
-                     (1 if checked else 0, 1 if checked else 0, m['id'], pid))
-    fid, status = _fm_sync_from_materials(conn, pid, avail_ids)
+        # Matériel réel / posé (toujours enregistré s'il est présent dans le formulaire)
+        if ('real_%s' % m['id']) in request.form:
+            real_val = (request.form.get('real_%s' % m['id']) or '').strip()
+            conn.execute("UPDATE wf_project_materials SET material_actual=? WHERE id=? AND project_id=?",
+                         (real_val, m['id'], pid))
+            if real_val:
+                nb_real += 1
+        # Disponibilité (uniquement si la colonne cases est présente = Moyens généraux)
+        if has_avail:
+            checked = request.form.get('avail_%s' % m['id']) in ('1', 'on', 'true', 'yes')
+            if checked:
+                avail_ids.add(m['id'])
+            conn.execute("UPDATE wf_project_materials SET available=?, reserved=? WHERE id=? AND project_id=?",
+                         (1 if checked else 0, 1 if checked else 0, m['id'], pid))
+
+    # Génération de la fiche uniquement sur demande explicite (bouton « Générer la fiche »)
+    if action == 'generate' and has_avail:
+        fid, status = _fm_sync_from_materials(conn, pid, avail_ids)
+        conn.commit(); conn.close()
+        _project_log(pid, 'material_availability', None, None,
+                     "Disponibilité + matériel réel mis à jour (%d/%d dispo) — fiche générée" % (len(avail_ids), len(mats)))
+        if fid and status in ('brouillon', None, ''):
+            flash("✅ Fiche matériel générée (%d article(s) disponible(s))." % len(avail_ids), "success")
+            return redirect('/fiches-materiel/%s' % fid)
+        elif fid:
+            flash("✅ Disponibilité enregistrée. La fiche matériel est déjà engagée : lignes conservées.", "success")
+            return redirect('/fiches-materiel/%s' % fid)
+
     conn.commit(); conn.close()
-    _project_log(pid, 'material_availability', None, None,
-                 f"Disponibilité matériel mise à jour par Moyens généraux ({len(avail_ids)}/{len(mats)} disponibles)")
-    if fid and status in ('brouillon', None, ''):
-        flash(f"✅ Disponibilité enregistrée — fiche matériel générée ({len(avail_ids)} article(s) marqué(s) disponible(s)).", "success")
-        return redirect(f'/fiches-materiel/{fid}')
-    elif fid:
-        flash("✅ Disponibilité enregistrée. La fiche matériel est déjà engagée : lignes conservées.", "success")
-        return redirect(f'/fiches-materiel/{fid}')
-    flash("Disponibilité enregistrée.", "success")
-    return redirect(f'/projects/{pid}')
+    _project_log(pid, 'material_update', None, None,
+                 "Matériel mis à jour (%d matériel réel précisé%s)" % (nb_real, (", %d dispo" % len(avail_ids)) if has_avail else ""))
+    flash("💾 Matériel enregistré%s." % (" (disponibilité + matériel réel)" if has_avail else " (matériel réel)"), "success")
+    return redirect('/projects/%s' % pid)
 
 
 # ==================== v275 : NETTOYAGE DES DOUBLONS (clients + fournisseurs) ====================
