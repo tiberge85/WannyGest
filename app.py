@@ -3412,10 +3412,16 @@ def _backfill_clients_from_docs():
     conn = _gdbf()
     _skip = {'', '-', '--', 'n/a', 'na', 'prospect', 'client', 'client comptant',
              'comptant', 'divers', 'inconnu', 'test', 'aucun'}
+    # v278e : normalisation insensible aux accents/espaces pour ne pas recréer des variantes
+    import unicodedata as _ud278
+    def _nrm278(s):
+        s = (s or '').strip().lower()
+        s = ''.join(c for c in _ud278.normalize('NFD', s) if _ud278.category(c) != 'Mn')
+        return ' '.join(s.split())
     existing = set()
     try:
-        for r in conn.execute("SELECT LOWER(TRIM(name)) FROM clients WHERE COALESCE(name,'')!=''").fetchall():
-            existing.add(r[0])
+        for r in conn.execute("SELECT name FROM clients WHERE COALESCE(name,'')!=''").fetchall():
+            existing.add(_nrm278(r[0]))
     except Exception:
         conn.close(); return {'created': 0}
     # Sources de noms : devis/proformas, factures classiques, factures Terrain (via field_reports)
@@ -3433,8 +3439,8 @@ def _backfill_clients_from_docs():
         try:
             for r in conn.execute(sql).fetchall():
                 nm = (r[0] or '').strip()
-                low = nm.lower()
-                if len(low) < 2 or low in _skip:
+                low = _nrm278(nm)
+                if len(low) < 2 or low in _skip or nm.lower() in _skip:
                     continue
                 if low not in existing and low not in names:
                     found += 1
@@ -9052,6 +9058,18 @@ def clients_merge():
         print("[v276] clients_merge snapshot err: %s" % _e, flush=True)
     result = merge_clients(keep_id, drop_id)
     if result['success']:
+        # v278e : réécrire le nom sur les documents du client conservé (évite la recréation au démarrage)
+        try:
+            _cs = _gdb()
+            _kn = _cs.execute("SELECT name FROM clients WHERE id=?", (keep_id,)).fetchone()
+            if _kn and _kn['name']:
+                for _t in ('devis', 'invoices', 'field_reports'):
+                    try: _cs.execute("UPDATE %s SET client_name=? WHERE client_id=?" % _t, (_kn['name'], keep_id))
+                    except Exception: pass
+                _cs.commit()
+            _cs.close()
+        except Exception as _e:
+            print("[v278e] merge rename docs err: %s" % _e, flush=True)
         flash(f"✅ {result['message']}", "success")
         user = get_user_by_id(session['user_id'])
         log_activity(session['user_id'], user['full_name'] if user else '?',
@@ -57240,6 +57258,21 @@ def _dedup_merge(conn, cfg, keep_id, drop_ids):
                          list(updates.values()) + [keep_id])
     except Exception:
         pass
+    # v278e : pour les CLIENTS, réécrire le NOM sur les documents vers le nom conservé.
+    # Sinon l'ancien nom (variante) reste dans devis/factures et le backfill au démarrage
+    # recrée le doublon. On uniformise tous les docs du client conservé sur son nom canonique.
+    if cfg.get('table') == 'clients':
+        try:
+            _kn = conn.execute("SELECT name FROM clients WHERE id=?", (keep_id,)).fetchone()
+            _kname = _kn['name'] if _kn else None
+            if _kname:
+                for _t in ('devis', 'invoices', 'field_reports'):
+                    try:
+                        conn.execute("UPDATE %s SET client_name=? WHERE client_id=?" % _t, (_kname, keep_id))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
     # Supprimer définitivement les doublons
     deleted = 0
     try:

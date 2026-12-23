@@ -32,7 +32,11 @@
 </div>
 
 <div class="card"><div class="card-body" style="padding:0;overflow-x:auto">
-<table style="width:100%;border-collapse:collapse;font-size:13px">
+<div style="padding:10px 12px;border-bottom:1px solid #eef0ef">
+    <input type="text" id="venteSearch" onkeyup="filterVentes()" placeholder="🔍 Rechercher (référence, client, commercial, objet…)" style="width:100%;max-width:360px;padding:8px 12px;border:1.5px solid #ddd;border-radius:8px;font-size:13px">
+    <span id="venteCount" style="font-size:11px;color:#888;margin-left:8px"></span>
+</div>
+<table id="ventesTable" style="width:100%;border-collapse:collapse;font-size:13px">
     <thead><tr style="background:#f4f6f5;color:#1a3a36;border-bottom:2px solid #1A7A6D">
         <th style="padding:9px 10px;text-align:left">Date validation</th>
         <th style="padding:9px 10px;text-align:left">Référence</th>
@@ -64,4 +68,16 @@
 </table>
 </div></div>
 <div style="font-size:11px;color:#999;margin-top:6px">Une vente = devis au statut « Accepté », rattaché à sa date de validation. La « Base prospection » est votre liste de prospects.</div>
+<script>
+function filterVentes(){
+  var q=(document.getElementById('venteSearch').value||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+  var rows=document.querySelectorAll('#ventesTable tbody tr'); var n=0;
+  rows.forEach(function(r){
+    if(r.querySelector('td[colspan]')) return;
+    var t=(r.textContent||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+    var show=t.indexOf(q)>-1; r.style.display=show?'':'none'; if(show)n++;
+  });
+  var c=document.getElementById('venteCount'); if(c) c.textContent=q?(n+' résultat(s)'):'';
+}
+</script>
 {% endblock %}
