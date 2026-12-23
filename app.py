@@ -56056,21 +56056,51 @@ def fm_pdf(fid):
     from reportlab.lib.units import mm
     from reportlab.lib import colors
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
-    import io as _io
-    GREEN = colors.HexColor('#2f6b3d'); NAVY = colors.HexColor('#1a3a5c'); ORANGE = colors.HexColor('#E8862A')
+    from reportlab.lib.enums import TA_CENTER
+    from reportlab.lib.utils import ImageReader as _IR
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as _Img
+    import io as _io, os as _os
+    GREEN = colors.HexColor('#1A7A6D'); NAVY = colors.HexColor('#1a3a5c'); ORANGE = colors.HexColor('#E8862A')
     RED = colors.HexColor('#c53030')
+    _dp = p
     out = _io.BytesIO()
-    doc = SimpleDocTemplate(out, pagesize=A4, leftMargin=14*mm, rightMargin=14*mm, topMargin=12*mm, bottomMargin=12*mm)
+    # v278d : pied de page RAMYA (coordonnées société / agence)
+    def _fm_footer(cv, _d):
+        cv.saveState(); pw, ph = A4
+        cv.setStrokeColor(colors.HexColor('#cfd8d5')); cv.line(14*mm, 20*mm, pw - 14*mm, 20*mm)
+        cv.setFont('Helvetica-Bold', 7.3); cv.setFillColor(GREEN)
+        cv.drawCentredString(pw/2.0, 16.5*mm, _dp.get('company_name', 'RAMYA TECHNOLOGIE & INNOVATION'))
+        cv.setFont('Helvetica', 6.8); cv.setFillColor(colors.HexColor('#555'))
+        cv.drawCentredString(pw/2.0, 13.3*mm, "%s  ·  Tél : %s" % (_dp.get('company_address', ''), _dp.get('company_phone', '')))
+        cv.drawCentredString(pw/2.0, 10.3*mm, "RCCM : %s  ·  NCC : %s  ·  Email : %s  ·  %s" % (
+            _dp.get('company_rccm', ''), _dp.get('company_ncc', ''), _dp.get('company_email', ''), _dp.get('company_website', '')))
+        cv.restoreState()
+    doc = SimpleDocTemplate(out, pagesize=A4, leftMargin=14*mm, rightMargin=14*mm, topMargin=12*mm, bottomMargin=26*mm)
     ss = getSampleStyleSheet()
     nrm = ParagraphStyle('n', parent=ss['Normal'], fontSize=8.5)
     sm = ParagraphStyle('s', parent=ss['Normal'], fontSize=7.5, textColor=colors.HexColor('#666'))
+    sub = ParagraphStyle('sub', parent=ss['Normal'], fontSize=8, textColor=colors.HexColor('#555'), alignment=TA_CENTER)
     story = []
-    # En-tête
-    head = Table([[Paragraph('<b><font size=12 color="#2f6b3d">%s</font></b><br/><font size=7 color="#888">Solutions IT · Sécurité · CCTV · Réseaux · Électricité</font>' % (p.get('company_name', 'RAMYA TECHNOLOGIE & INNOVATION')).replace('&', '&amp;'), nrm),
-                   Paragraph('<para align="right"><b><font size=13 color="#1a3a5c">FICHE MATÉRIEL</font></b><br/><font size=8 color="#E8862A">N° %s</font></para>' % fiche.get('reference', ''), nrm)]], colWidths=[110*mm, 72*mm])
-    head.setStyle(TableStyle([('LINEBELOW', (0,0), (-1,-1), 1.4, GREEN), ('BOTTOMPADDING', (0,0), (-1,-1), 5)]))
-    story.append(head); story.append(Spacer(1, 6))
+    # En-tête RAMYA : logo + titre
+    _logo_r = next((_os.path.join(BASE_DIR, n) for n in ["logo_ramya.png", "logo_wannygest.png"]
+                    if _os.path.exists(_os.path.join(BASE_DIR, n))), None)
+    _logo_flow = ''
+    if _logo_r:
+        try:
+            _iw, _ih = _IR(_logo_r).getSize()
+            _lh = 16*mm; _lw = _lh * (_iw / float(_ih)) if _ih else 32*mm
+            if _lw > 42*mm:
+                _lw = 42*mm; _lh = _lw * (_ih / float(_iw))
+            _logo_flow = _Img(_logo_r, width=_lw, height=_lh)
+        except Exception:
+            _logo_flow = ''
+    head = Table([[_logo_flow,
+                   Paragraph('<para align="right"><b><font size=14 color="#1A7A6D">FICHE DE SORTIE &amp; SUIVI MATÉRIEL</font></b><br/><font size=8.5 color="#E8862A">N° %s</font></para>' % fiche.get('reference', ''), nrm)]],
+                 colWidths=[70*mm, 112*mm])
+    head.setStyle(TableStyle([('VALIGN', (0,0), (-1,-1), 'MIDDLE'), ('LINEBELOW', (0,0), (-1,-1), 1.4, GREEN), ('BOTTOMPADDING', (0,0), (-1,-1), 5)]))
+    story.append(head)
+    story.append(Paragraph('%s — Solutions IT · Sécurité · CCTV · Réseaux · Électricité' % (p.get('company_name', 'RAMYA TECHNOLOGIE & INNOVATION')).replace('&', '&amp;'), sub))
+    story.append(Spacer(1, 6))
     def block(title, rows):
         data = [[Paragraph('<b><font color="#2f6b3d" size=8>%s</font></b>' % title, nrm), '', '', '']]
         for r in rows:
@@ -56103,7 +56133,7 @@ def fm_pdf(fid):
     tt = Table(tbl, colWidths=[8*mm, 58*mm, 24*mm, 20*mm, 20*mm, 20*mm, 32*mm])
     n = len(tbl)
     tt.setStyle(TableStyle([('GRID', (0,0), (-1,-1), 0.5, colors.HexColor('#c7d0cb')),
-                            ('BACKGROUND', (0,0), (-1,0), NAVY), ('TEXTCOLOR', (0,0), (-1,0), colors.white),
+                            ('BACKGROUND', (0,0), (-1,0), GREEN), ('TEXTCOLOR', (0,0), (-1,0), colors.white),
                             ('BACKGROUND', (0,n-1), (-1,n-1), colors.HexColor('#eef5ef')),
                             ('ALIGN', (3,0), (5,-1), 'RIGHT'), ('ALIGN', (0,0), (0,-1), 'CENTER'),
                             ('TOPPADDING', (0,0), (-1,-1), 3), ('BOTTOMPADDING', (0,0), (-1,-1), 3)]))
@@ -56126,7 +56156,7 @@ def fm_pdf(fid):
     if fiche.get('status') == 'cloture':
         story.append(Spacer(1, 6))
         story.append(Paragraph('<font size=8 color="#2f6b3d"><b>Fiche clôturée</b> le %s par %s — document de preuve.</font>' % (fiche.get('cloture_at', ''), fiche.get('cloture_by', '')), nrm))
-    doc.build(story); out.seek(0)
+    doc.build(story, onFirstPage=_fm_footer, onLaterPages=_fm_footer); out.seek(0)
     return send_file(out, as_attachment=True, download_name="Fiche_Materiel_%s.pdf" % (fiche.get('reference', '')), mimetype='application/pdf')
 
 
@@ -56912,6 +56942,24 @@ def _fm_sync_from_materials(conn, pid, avail_ids):
     return fid, status
 
 
+def _catalogue_match_id(conn, name):
+    """v278d : id de l'article catalogue correspondant à un nom (désignation ou référence),
+    insensible à la casse, aux espaces et aux accents. None si aucun."""
+    try:
+        nm = _dedup_norm(name)
+    except Exception:
+        nm = (name or '').strip().lower()
+    if not nm:
+        return None
+    try:
+        for a in conn.execute("SELECT id, reference, designation FROM mg_stock_articles").fetchall():
+            if _dedup_norm(a['designation']) == nm or (a['reference'] and _dedup_norm(a['reference']) == nm):
+                return a['id']
+    except Exception:
+        pass
+    return None
+
+
 def _ensure_project_material_cols(conn):
     """v278 : colonne « matériel réel / posé » sur wf_project_materials (différent du devis)."""
     try:
@@ -57001,6 +57049,11 @@ def project_material_availability(pid):
                          (real_val, m['id'], pid))
             if real_val:
                 nb_real += 1
+                # v278d : si le matériel réel correspond à un article du catalogue, relier la ligne
+                _art = _catalogue_match_id(conn, real_val)
+                if _art:
+                    conn.execute("UPDATE wf_project_materials SET mg_equipement_id=? WHERE id=? AND project_id=?",
+                                 (_art, m['id'], pid))
         # Disponibilité (uniquement si la colonne cases est présente = Moyens généraux)
         if has_avail:
             checked = request.form.get('avail_%s' % m['id']) in ('1', 'on', 'true', 'yes')
