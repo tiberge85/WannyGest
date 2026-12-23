@@ -1,0 +1,702 @@
+{% extends "base.html" %}{% block title %}WannyGest - {{ project.reference }}{% endblock %}{% block content %}
+<div class="page-header" style="flex-wrap:wrap;gap:8px">
+    <div>
+        <h1 style="margin:0">🗂️ {{ project.title }}</h1>
+        <p style="margin:4px 0 0;font-size:12px;color:#888">
+            <span style="font-family:monospace;color:#1A7A6D;font-weight:700">{{ project.reference }}</span>
+            {% if project.devis_reference %} · 📄 Devis {{ project.devis_reference }}{% endif %}
+            · 👤 {{ project.client_name or '-' }}
+        </p>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <a href="/projects/{{ project.id }}/fiche-planification.pdf" target="_blank" class="btn btn-sm" style="background:#1976d2;color:#fff">📄 Fiche planification</a>
+        {# v170b : Suppression projet (admin uniquement) — possible quel que soit le statut #}
+        {% if current_user and current_user.role == 'admin' %}
+        <form method="post" action="/projects/{{ project.id }}/delete" style="display:inline" onsubmit="return confirm('⚠️ ATTENTION : Cette suppression est DÉFINITIVE. Toutes les données du projet (historique, notifications, matériels, équipe, rapports) seront effacées.{% if project.status != 'cloture' %}\n\n⛔ Ce projet n\'est PAS clôturé (statut : {{ project.status }}).{% endif %}\n\nConfirmer la suppression du projet {{ project.reference }} ?');">
+            <button type="submit" class="btn btn-sm" style="background:#c53030;color:#fff">🗑️ Supprimer (admin)</button>
+        </form>
+        {% endif %}
+        <a href="/projects" class="btn btn-outline btn-sm">← Liste</a>
+    </div>
+</div>
+
+{# Bandeau service responsable #}
+{% set current_info = status_info.get(project.status, {}) %}
+{% set svc_color = current_info.get('color', '#1A7A6D') %}
+<div style="background:{{ svc_color }};color:#fff;padding:14px 18px;border-radius:10px;margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;box-shadow:0 2px 6px rgba(0,0,0,0.1)">
+    <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+        <div style="background:rgba(255,255,255,0.2);width:50px;height:50px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:24px">{{ current_info.get('icon', '📋') }}</div>
+        <div>
+            <div style="font-size:11px;opacity:0.85;text-transform:uppercase;letter-spacing:0.5px;font-weight:600">Étape {{ current_info.get('num', '?') }} — Service responsable</div>
+            <div style="font-size:18px;font-weight:700;margin-top:2px">{{ current_info.get('service_label', '—') }}</div>
+            <div style="font-size:12px;margin-top:2px;opacity:0.9">{{ current_info.get('label', project.status) }}</div>
+        </div>
+    </div>
+    <div style="text-align:right">
+        <div style="font-size:11px;opacity:0.85;text-transform:uppercase">Prochaine action</div>
+        <div style="font-size:13px;font-weight:600;margin-top:2px">{{ current_info.get('next_label', '—') }}</div>
+    </div>
+</div>
+
+{# Stepper workflow 9 étapes #}
+<div class="card" style="margin-bottom:16px"><div class="card-body" style="padding:16px;overflow-x:auto">
+    <div style="display:flex;gap:6px;min-width:900px">
+    {% for s in steps %}
+        {% set is_current = (project.current_step == s.num) %}
+        {% set is_done = (project.current_step > s.num) %}
+        {% set is_rejected = (project.status == 'qc_rejete' and s.num == 6) %}
+        <div style="flex:1;text-align:center;position:relative">
+            <div style="width:38px;height:38px;border-radius:50%;margin:0 auto 6px;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;
+                {% if is_rejected %}background:#c53030;color:#fff
+                {% elif is_current %}background:{{ s.color }};color:#fff;box-shadow:0 0 0 4px {{ s.color }}33
+                {% elif is_done %}background:#2e7d32;color:#fff
+                {% else %}background:#e0e0e0;color:#999{% endif %}">
+                {% if is_rejected %}❌{% elif is_done %}✓{% else %}{{ s.num }}{% endif %}
+            </div>
+            <div style="font-size:10px;font-weight:700;
+                {% if is_current %}color:{{ s.color }}{% elif is_done %}color:#2e7d32{% else %}color:#888{% endif %}">
+                {{ s.icon }} {{ s.label }}
+            </div>
+            <div style="font-size:9px;color:#aaa;margin-top:1px">{{ s.service_label }}</div>
+            {% if not loop.last %}
+                <div style="position:absolute;top:19px;left:calc(50% + 21px);width:calc(100% - 42px);height:2px;
+                    background:{% if is_done %}#2e7d32{% else %}#e0e0e0{% endif %}"></div>
+            {% endif %}
+        </div>
+    {% endfor %}
+    </div>
+    <div style="margin-top:14px;background:#eaf3f0;height:10px;border-radius:5px;overflow:hidden">
+        <div style="background:linear-gradient(90deg,#1A7A6D,#2e7d32);height:100%;width:{{ project.progress_pct }}%;transition:width 0.3s"></div>
+    </div>
+    <div style="text-align:center;margin-top:6px;font-size:12px;color:#666">
+        Progression : <strong style="color:#1A7A6D">{{ project.progress_pct }}%</strong>
+        {% if project.status == 'qc_rejete' %}
+            <span style="background:#fde8e8;color:#c53030;padding:2px 8px;border-radius:10px;margin-left:8px;font-weight:700">⚠️ CONTRÔLE QUALITÉ REJETÉ</span>
+        {% endif %}
+    </div>
+    {# v161 : retour à l'étape précédente — admin / gestionnaire de projet / DG #}
+    {% if current_user and current_user.role in ('admin','dg','directeur','coordinateur','gestionnaire_projet') and project.status not in ('valide','cloture') %}
+    <form method="post" action="/projects/{{ project.id }}/rollback" style="margin-top:10px;display:flex;gap:6px;justify-content:center;flex-wrap:wrap" onsubmit="return confirm('Revenir à l\'étape précédente du roadmap ?')">
+        <input type="text" name="comment" placeholder="Raison du retour (optionnel)" style="padding:6px 8px;border:1.5px solid #ddd;border-radius:6px;font-size:12px;max-width:240px">
+        <button type="submit" class="btn btn-sm" style="background:#fff3e0;color:#b8561f;border:1px solid #f29f2f">↩️ Revenir à l'étape précédente</button>
+    </form>
+    {% endif %}
+</div></div>
+
+<div style="display:grid;grid-template-columns:1fr 380px;gap:16px;align-items:start">
+
+<div>
+
+<div class="card" style="margin-bottom:14px;border-left:5px solid {{ svc_color }}">
+    <div class="card-header"><h3 style="margin:0;color:{{ svc_color }};font-size:14px">⚡ Action à réaliser par {{ current_info.get('service_label', 'le service') }}</h3></div>
+    <div class="card-body">
+
+    {% if project.status == 'valide' %}
+        <p style="font-size:13px;color:#555">✅ Le devis est validé et l'acompte enregistré. Le projet doit être <strong>transmis au coordinateur</strong>.</p>
+        <form method="post" action="/projects/{{ project.id }}/advance">
+            <input type="hidden" name="to_status" value="demarre">
+            <input type="text" name="comment" placeholder="Commentaire pour le coordinateur" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:7px;margin-bottom:8px">
+            <button type="submit" class="btn btn-primary">👨‍💼 Transmettre au coordinateur</button>
+        </form>
+
+    {% elif project.status == 'demarre' %}
+        <p style="font-size:13px;color:#555">🚀 <strong>Le coordinateur</strong> valide le démarrage et notifie les Achat et approvisionnement.</p>
+        <form method="post" action="/projects/{{ project.id }}/advance">
+            <input type="hidden" name="to_status" value="preparation">
+            <input type="text" name="comment" placeholder="Instructions MG" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:7px;margin-bottom:8px">
+            <button type="submit" class="btn btn-primary">🏪 Notifier les Achat et approvisionnement</button>
+        </form>
+
+    {% elif project.status == 'preparation' %}
+        <p style="font-size:13px;color:#555">📦 <strong>Les Achat et approvisionnement</strong> vérifient et réservent le matériel.</p>
+        {% if project.materials %}
+            <p style="font-size:12px;color:#666">Matériels : {{ project.materials|length }} · Réservés : {{ project.materials|selectattr('reserved', 'eq', 1)|list|length }}/{{ project.materials|length }}</p>
+        {% else %}
+            <p style="background:#fff3cd;color:#856404;padding:8px;border-radius:6px;font-size:12px;border-left:3px solid #e8672a">⚠️ Aucun matériel listé.</p>
+        {% endif %}
+        <form method="post" action="/projects/{{ project.id }}/advance">
+            <input type="hidden" name="to_status" value="planifie">
+            <button type="submit" class="btn btn-primary">👨‍💼 Retour coordinateur (matériel prêt)</button>
+        </form>
+
+    {% elif project.status == 'planifie' %}
+        <p style="font-size:13px;color:#555">📅 <strong>Le coordinateur</strong> planifie les travaux et transmet au centre technique.</p>
+        <div style="background:#e3f2fd;padding:10px;border-radius:6px;font-size:12px;color:#1565c0;margin-bottom:10px">
+            📄 <a href="/projects/{{ project.id }}/fiche-planification.pdf" target="_blank" style="font-weight:700;color:#1565c0">Télécharger la fiche de planification</a>
+        </div>
+        <form method="post" action="/projects/{{ project.id }}/advance">
+            <input type="hidden" name="to_status" value="execution">
+            <input type="text" name="comment" placeholder="Instructions techniques" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:7px;margin-bottom:8px">
+            <button type="submit" class="btn btn-primary">🛠️ Transmettre au centre technique</button>
+        </form>
+
+    {% elif project.status == 'execution' %}
+        <p style="font-size:13px;color:#555">🔧 <strong>Le centre technique</strong> exécute les travaux. Les techniciens ajoutent leurs rapports avec photos.</p>
+        <div style="background:#fff3e0;padding:10px;border-radius:6px;font-size:12px;color:#b8561f">
+            💡 Quand un technicien coche "Travaux terminés", le projet passe automatiquement au contrôle qualité.
+        </div>
+        <form method="post" action="/projects/{{ project.id }}/advance" style="margin-top:8px">
+            <input type="hidden" name="to_status" value="travaux_fin">
+            <button type="submit" class="btn btn-outline btn-sm">🏁 Signaler manuellement la fin des travaux</button>
+        </form>
+
+    {% elif project.status == 'travaux_fin' %}
+        <p style="font-size:13px;color:#555">🏁 Travaux terminés. <strong>Le coordinateur</strong> effectue le contrôle qualité.</p>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <form method="post" action="/projects/{{ project.id }}/advance" style="display:inline">
+                <input type="hidden" name="to_status" value="qc_valide">
+                <button type="submit" class="btn" style="background:#2e7d32;color:#fff">✅ Valider le contrôle qualité</button>
+            </form>
+            <form method="post" action="/projects/{{ project.id }}/advance" style="display:inline">
+                <input type="hidden" name="to_status" value="qc_rejete">
+                <button type="submit" class="btn" style="background:#c53030;color:#fff" onclick="return confirm('Rejeter ? Retour au centre technique.')">❌ Rejeter (retour technique)</button>
+            </form>
+        </div>
+
+    {% elif project.status == 'qc_rejete' %}
+        <p style="font-size:13px;color:#c53030"><strong>⚠️ Contrôle qualité rejeté</strong> ({{ project.qc_rejected_count or 0 }} rejet(s)).</p>
+        <form method="post" action="/projects/{{ project.id }}/advance">
+            <input type="hidden" name="to_status" value="execution">
+            <button type="submit" class="btn btn-primary">🛠️ Reprendre l'exécution</button>
+        </form>
+
+    {% elif project.status == 'qc_valide' %}
+        <p style="font-size:13px;color:#555">✅ Contrôle qualité validé. <strong>La livraison au client est OBLIGATOIRE.</strong></p>
+        <div style="background:#fff3cd;padding:10px;border-radius:6px;font-size:12px;color:#856404;margin-bottom:10px;border-left:3px solid #e8672a">
+            ⚠️ <strong>Étape obligatoire</strong> — Pas de raccourci vers la comptabilité. Le coordinateur doit programmer un rendez-vous, faire signer le BL et générer l'ABE.
+        </div>
+        <button class="btn btn-primary" onclick="document.getElementById('deliveryM').classList.add('active')">🚚 Programmer la livraison</button>
+
+    {% elif project.status == 'livre' %}
+        <p style="font-size:13px;color:#555">🚚 Projet livré le <strong>{{ project.delivery_date or '-' }}</strong>{% if project.delivery_signed_by %}, signé par <strong>{{ project.delivery_signed_by }}</strong>{% endif %}.</p>
+        <div style="display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap">
+            <a href="/projects/{{ project.id }}/bon-livraison.pdf" target="_blank" class="btn btn-outline btn-sm" style="color:#1976d2">📄 Bon de livraison</a>
+            <a href="/projects/{{ project.id }}/abe.pdf" target="_blank" class="btn btn-outline btn-sm" style="color:#2e7d32">📄 ABE</a>
+        </div>
+        <p style="font-size:12px;color:#666;margin-bottom:8px"><strong>La comptabilité</strong> facture le solde{% if can_view_costs %} ({{ '{:,.0f}'.format(project.solde_amount or 0) }} F){% endif %}.</p>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <form method="post" action="/projects/{{ project.id }}/advance" style="display:inline">
+                <input type="hidden" name="to_status" value="attente_solde">
+                <button type="submit" class="btn btn-outline">⏳ Facture envoyée — Attente paiement</button>
+            </form>
+            <form method="post" action="/projects/{{ project.id }}/advance" style="display:inline">
+                <input type="hidden" name="to_status" value="solde">
+                <button type="submit" class="btn" style="background:#2e7d32;color:#fff">💰 Solde encaissé</button>
+            </form>
+        </div>
+
+    {% elif project.status == 'attente_solde' %}
+        <p style="font-size:13px;color:#e8672a">⏳ <strong>La comptabilité</strong> attend le paiement du solde{% if can_view_costs %} ({{ '{:,.0f}'.format(project.solde_amount or 0) }} F){% endif %}.</p>
+        <form method="post" action="/projects/{{ project.id }}/advance">
+            <input type="hidden" name="to_status" value="solde">
+            <button type="submit" class="btn" style="background:#2e7d32;color:#fff">💰 Solde encaissé</button>
+        </form>
+
+    {% elif project.status == 'solde' %}
+        <p style="font-size:13px;color:#555">💰 Solde encaissé. <strong>Le commercial</strong> propose un contrat d'entretien.</p>
+        <form method="post" action="/projects/{{ project.id }}/contract-decision">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+                <button type="submit" name="decision" value="oui" class="btn" style="background:#2e7d32;color:#fff">✅ Client accepte le contrat</button>
+                <button type="submit" name="decision" value="non" class="btn btn-outline">🚫 Client refuse le contrat</button>
+            </div>
+        </form>
+
+    {% elif project.status in ('contrat_oui', 'contrat_non') %}
+        <p style="font-size:13px;color:#555">
+            {% if project.status == 'contrat_oui' %}✅ Contrat d'entretien <strong>accepté</strong>.{% else %}🚫 Contrat d'entretien <strong>refusé</strong>.{% endif %}
+            Le commercial peut clôturer.
+        </p>
+        <form method="post" action="/projects/{{ project.id }}/advance">
+            <input type="hidden" name="to_status" value="cloture">
+            <button type="submit" class="btn btn-primary">🏆 Clôturer le projet</button>
+        </form>
+
+    {% elif project.status == 'cloture' %}
+        <div style="text-align:center;padding:20px;background:linear-gradient(135deg,#e8f5e9,#c8e6c9);border-radius:10px">
+            <div style="font-size:50px;margin-bottom:8px">🏆</div>
+            <p style="font-size:16px;color:#2e7d32;font-weight:700;margin:0">Projet clôturé</p>
+            <p style="font-size:12px;color:#1b5e20;margin:4px 0 0">Clôturé le {{ project.cloture_at or '-' }}</p>
+        </div>
+    {% endif %}
+
+    </div>
+</div>
+
+<div class="card" style="margin-bottom:14px">
+    <div class="card-header"><h3 style="margin:0;font-size:14px">👷 Équipe technique ({{ project.team|length }})</h3>
+        {# v148 : MG ne peut pas ajouter / retirer des techs #}
+        {% if project.status not in ('cloture',) and user_role not in ('mg','moyens_generaux','magasinier') %}<button class="btn btn-outline btn-sm" onclick="document.getElementById('addTeamM').classList.add('active')">+ Ajouter</button>{% endif %}
+    </div>
+    <div class="card-body" style="padding:0">
+    {% if project.team %}
+    <table style="width:100%"><tbody>
+    {% for t in project.team %}
+    <tr style="border-bottom:1px solid #eee">
+        <td style="padding:8px"><strong>{{ t.full_name or t.username }}</strong>
+            <span style="background:#eaf3f0;color:#1A7A6D;padding:2px 6px;border-radius:8px;font-size:10px;margin-left:6px">{{ t.role }}</span></td>
+        <td style="padding:8px;text-align:right">
+            {# v148 : MG ne peut pas retirer un membre d'équipe #}
+            {% if project.status not in ('cloture',) and user_role not in ('mg','moyens_generaux','magasinier') %}
+            <a href="/projects/{{ project.id }}/team/{{ t.id }}/remove" class="btn btn-sm" style="color:#c53030;font-size:11px" onclick="return confirm('Retirer ?')">🗑️</a>
+            {% endif %}
+        </td>
+    </tr>
+    {% endfor %}
+    </tbody></table>
+    {% else %}
+    <p style="text-align:center;color:#999;padding:18px;font-size:12px">Aucun membre affecté</p>
+    {% endif %}
+    </div>
+</div>
+
+{# v255 : indicateur FICHE MATÉRIEL obligatoire #}
+{% set fm = project.fiche_materiel %}
+{% set fmlabels = {'brouillon':'Brouillon','remise':'Matériel remis','recu':'Reçu technicien','cloture':'Clôturée (signée)'} %}
+<div class="card" style="margin-bottom:14px;border-left:4px solid {% if fm and fm.status=='cloture' %}#2e7d32{% elif fm and fm.status in ('remise','recu') %}#e8672a{% else %}#c53030{% endif %}">
+  <div class="card-body" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+    <div style="font-size:22px">📦</div>
+    <div style="flex:1;min-width:200px">
+      <div style="font-weight:700;font-size:13px">Fiche de sortie &amp; suivi du matériel</div>
+      <div style="font-size:12px;color:#555">
+        {% if fm %}
+          État : <b style="color:{% if fm.status=='cloture' %}#2e7d32{% elif fm.status in ('remise','recu') %}#e8672a{% else %}#c53030{% endif %}">{{ fmlabels.get(fm.status, fm.status) }}</b>
+          {% if fm.manquants and fm.manquants > 0 %} · <span style="color:#c53030">Manquants : {{ fm.manquants|int }}</span>{% endif %}
+          {% if fm.status != 'cloture' %}<br><span style="color:#c53030">⚠️ Obligatoire : la fiche doit être remplie et clôturée pour livrer/clôturer le projet.</span>{% endif %}
+        {% else %}
+          <span style="color:#c53030">⚠️ Aucune fiche — elle est <b>obligatoire</b> avant de démarrer les travaux et de livrer le projet.</span>
+        {% endif %}
+      </div>
+    </div>
+    {% if fm %}<a href="/fiches-materiel/{{ fm.id }}" class="btn btn-sm" style="background:#1a3a5c;color:#fff">Ouvrir la fiche</a>
+    {% else %}<a href="/fiches-materiel/new" class="btn btn-sm" style="background:#c53030;color:#fff">Créer la fiche</a>{% endif %}
+  </div>
+</div>
+
+{% set can_dispo = ('project_material' in permissions) and project.status not in ('cloture',) %}
+<div class="card" style="margin-bottom:14px">
+    <div class="card-header" style="flex-wrap:wrap;gap:6px"><h3 style="margin:0;font-size:14px">📦 Matériel ({{ project.materials|length }})</h3>
+        {% if can_dispo and project.devis_id %}
+        <form method="post" action="/projects/{{ project.id }}/material/import-devis" style="display:inline">
+            <button type="submit" class="btn btn-outline btn-sm" style="font-size:11px" title="Importer les lignes du devis {{ project.devis_reference }}">⬇️ Importer du devis</button>
+        </form>
+        {% endif %}
+        {% if project.status not in ('cloture',) %}<button class="btn btn-outline btn-sm" onclick="document.getElementById('addMatM').classList.add('active')">+ Ajouter</button>{% endif %}
+    </div>
+    {% if can_dispo and project.devis_id and not project.materials %}
+    <div style="background:#fff8e1;border-bottom:1px solid #f0e0a8;padding:8px 10px;font-size:11px;color:#7a5a00">
+        ℹ️ Un devis est rattaché ({{ project.devis_reference }}) mais la liste matériel est vide. Cliquez sur <b>⬇️ Importer du devis</b> pour la remplir depuis le devis.
+    </div>
+    {% endif %}
+    <div class="card-body" style="padding:0">
+    {% if can_dispo and project.materials %}
+    <div style="background:#eef6f4;border-bottom:1px solid #d5e8e4;padding:8px 10px;font-size:11px;color:#1A7A6D">
+        🏷️ <b>Moyens généraux</b> : cochez le matériel disponible en stock, puis « Générer la fiche matériel » — la fiche sera créée/pré-remplie automatiquement.
+    </div>
+    {% endif %}
+    {% set can_edit_mat = project.status not in ('cloture',) %}
+    {% if project.materials %}
+    {% if can_edit_mat %}<form method="post" action="/projects/{{ project.id }}/material/availability">
+    {% if can_dispo %}<input type="hidden" name="has_avail" value="1">{% endif %}
+    <datalist id="catalogueArticles">
+        {% for e in mg_equips %}<option value="{{ e.nom }}">{% if e.reference %}{{ e.reference }}{% endif %}{% if e.stock_actuel is not none %} · stock {{ e.stock_actuel }}{% endif %}</option>{% endfor %}
+    </datalist>
+    {% endif %}
+    <table style="width:100%">
+        <thead><tr style="background:#f8faf9">
+            {% if can_dispo %}<th style="font-size:11px;text-align:center;width:58px">Dispo.</th>{% endif %}
+            <th style="padding:8px;text-align:left;font-size:11px">Désignation (devis)</th>
+            <th style="padding:8px;text-align:left;font-size:11px">Matériel réel / posé</th>
+            <th style="font-size:11px;text-align:center">Qté demandée</th>
+            <th style="font-size:11px;text-align:center">Stock dispo</th>
+            {% if can_view_costs %}<th style="font-size:11px;text-align:right">Prix unitaire</th>{% endif %}
+            <th style="font-size:11px;text-align:center">État</th>
+            <th></th>
+        </tr></thead>
+        <tbody>
+        {% for m in project.materials %}
+        <tr style="border-bottom:1px solid #eee">
+            {% if can_dispo %}<td style="text-align:center"><input type="checkbox" name="avail_{{ m.id }}" value="1" style="width:17px;height:17px"{% if m.reserved or m.available %} checked{% endif %}></td>{% endif %}
+            <td style="padding:8px">{{ m.material_name }}{% if m.notes %}<br><span style="font-size:10px;color:#888">{{ m.notes }}</span>{% endif %}</td>
+            <td style="padding:6px 8px">
+                {% if can_edit_mat %}
+                <input type="text" name="real_{{ m.id }}" value="{{ m.material_actual or '' }}" list="catalogueArticles" autocomplete="off" placeholder="idem devis — tapez pour chercher" style="width:100%;min-width:150px;padding:5px 7px;border:1px solid #d5e0dc;border-radius:6px;font-size:12px{% if m.material_actual %};background:#fff8e1;font-weight:600{% endif %}">
+                {% else %}{% if m.material_actual %}<span style="font-weight:600;color:#7a5a00">{{ m.material_actual }}</span>{% else %}<span style="color:#aaa;font-size:11px">idem devis</span>{% endif %}{% endif %}
+            </td>
+            <td style="text-align:center;font-size:12px;font-weight:700">{{ m.quantity }} {{ m.unite or 'u' }}</td>
+            <td style="text-align:center;font-size:12px">
+                {% if m.mg_equipement_id %}
+                    <span style="font-weight:700;color:{% if m.stock_actuel and m.stock_actuel >= m.quantity %}#2e7d32{% elif m.stock_actuel and m.stock_actuel > 0 %}#e8672a{% else %}#c53030{% endif %}">{{ m.stock_actuel or 0 }}</span>
+                {% else %}<span style="color:#888;font-size:10px">—</span>{% endif %}
+            </td>
+            {% if can_view_costs %}<td style="text-align:right;font-size:11px;color:#666">
+                {% if m.article_prix %}{{ '{:,.0f}'.format(m.article_prix).replace(',', ' ') }} F{% else %}—{% endif %}
+            </td>{% endif %}
+            <td style="text-align:center">
+                {% if m.reserved %}<span style="background:#e8f5e9;color:#2e7d32;padding:2px 6px;border-radius:8px;font-size:10px;font-weight:600">✅ Réservé</span>
+                {% elif m.available %}<span style="background:#fff3e0;color:#e8672a;padding:2px 6px;border-radius:8px;font-size:10px;font-weight:600">✅ Disponible</span>
+                {% elif not m.mg_equipement_id %}<span style="background:#e3f2fd;color:#1976d2;padding:2px 6px;border-radius:8px;font-size:10px;font-weight:600">📋 Hors catalogue</span>
+                {% else %}<span style="background:#fde8e8;color:#c53030;padding:2px 6px;border-radius:8px;font-size:10px;font-weight:600">⚠️ Stock insuffisant</span>{% endif %}
+            </td>
+            <td style="white-space:nowrap;text-align:right;padding:4px">
+                {% if not m.reserved and m.available and project.status in ('preparation','demarre','valide') %}
+                <a href="/projects/{{ project.id }}/material/{{ m.id }}/reserve" class="btn btn-sm" style="background:#2e7d32;color:#fff;font-size:10px">Réserver</a>
+                {% endif %}
+                <a href="/projects/{{ project.id }}/material/{{ m.id }}/delete" class="btn btn-sm" style="color:#c53030;font-size:11px" onclick="return confirm('Retirer ?')">🗑️</a>
+            </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% if can_edit_mat %}
+    <div style="padding:10px;text-align:right;border-top:1px solid #eee;display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
+        <button type="submit" name="action" value="save" class="btn btn-sm" style="background:#0f5a51;color:#fff;font-weight:600">💾 Enregistrer le matériel réel{% if can_dispo %} & la disponibilité{% endif %}</button>
+        {% if can_dispo %}<button type="submit" name="action" value="generate" class="btn btn-sm" style="background:#1A7A6D;color:#fff;font-weight:600">✅ Générer la fiche matériel</button>{% endif %}
+    </div>
+    </form>
+    {% endif %}
+    {% else %}
+    <p style="text-align:center;color:#999;padding:18px;font-size:12px">Aucun matériel défini</p>
+    {% endif %}
+    </div>
+</div>
+
+{% if project.status in ('execution', 'travaux_fin', 'qc_rejete') %}
+<div class="card" style="margin-bottom:14px">
+    <div class="card-header"><h3 style="margin:0;font-size:14px">📝 Rapports d'avancement ({{ project.progress_reports|length }})</h3>
+        <button class="btn btn-outline btn-sm" onclick="document.getElementById('addProgM').classList.add('active')">+ Rapport</button>
+    </div>
+    <div class="card-body">
+    {% if project.progress_reports %}
+    {% for r in project.progress_reports[:5] %}
+    <div style="border-left:3px solid {% if r.is_final %}#2e7d32{% else %}#1976d2{% endif %};padding:8px 12px;margin-bottom:8px;background:#f8faf9;border-radius:0 6px 6px 0">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+            <strong style="font-size:12px">{{ r.user_name or 'Anonyme' }}</strong>
+            <span style="font-size:11px;color:#888">{{ r.created_at[:16] if r.created_at else '' }}</span>
+        </div>
+        <div style="margin-top:4px;font-size:12px">
+            <span style="background:#1976d2;color:#fff;padding:2px 8px;border-radius:10px;font-size:10px;font-weight:700">{{ r.progress_pct }}%</span>
+            {% if r.is_final %}<span style="background:#2e7d32;color:#fff;padding:2px 8px;border-radius:10px;font-size:10px;font-weight:700;margin-left:4px">🏁 FINAL</span>{% endif %}
+            <span style="color:#555;margin-left:6px">{{ r.description }}</span>
+        </div>
+    </div>
+    {% endfor %}
+    {% else %}
+    <p style="text-align:center;color:#999;padding:14px;font-size:12px">Aucun rapport.</p>
+    {% endif %}
+    </div>
+</div>
+{% endif %}
+
+</div>
+
+<div>
+
+{% if source_report %}
+<div class="card" style="margin-bottom:14px;border:2px solid #f29f2f"><div class="card-body" style="background:#fff8e1">
+    <h3 style="margin:0 0 8px;font-size:13px;color:#b8561f">📢 Issue d'une remontée terrain</h3>
+    <div style="font-size:11px;line-height:1.5">
+        <strong>{{ source_report.reference }}</strong><br>
+        Type : <span style="background:#fff;padding:1px 6px;border-radius:4px">{{ source_report.type_info }}</span><br>
+        Priorité : <span style="background:#fff;padding:1px 6px;border-radius:4px">{{ source_report.priorite }}</span><br>
+        Statut : <span style="background:#fff;padding:1px 6px;border-radius:4px">{{ source_report.statut }}</span><br>
+        Date constat : {{ source_report.date_constat }}
+    </div>
+    <a href="/field-reports/{{ source_report.id }}" class="btn btn-sm" style="background:#f29f2f;color:#fff;margin-top:8px;width:100%;text-align:center">📋 Voir la remontée d'origine</a>
+</div></div>
+{% endif %}
+
+<div class="card" style="margin-bottom:14px"><div class="card-body">
+    <h3 style="margin:0 0 10px;font-size:14px;color:#1A7A6D">ℹ️ Informations
+    {% if not can_view_costs %}<span style="background:#fff3e0;color:#7a4a00;font-size:9px;padding:2px 6px;border-radius:4px;margin-left:6px">🔒 Montants masqués</span>{% endif %}
+    </h3>
+    <table style="width:100%;font-size:12px">
+        <tr><td style="padding:4px 0;color:#888">Référence</td><td style="font-weight:700">{{ project.reference }}</td></tr>
+        <tr><td style="padding:4px 0;color:#888">Client</td><td>{{ project.client_name or '-' }}</td></tr>
+        <tr><td style="padding:4px 0;color:#888;vertical-align:top">Devis</td><td>
+            {% if project.devis_reference %}
+                📄 {{ project.devis_reference }}
+                {% if project.devis_id %}<a href="/devis/edit/{{ project.devis_id }}" style="font-size:10px;margin-left:4px">voir</a>{% endif %}
+                {% if 'project_material' in permissions or user_role in ('admin','dg','directeur','coordinateur','commercial') %}
+                <button type="button" onclick="document.getElementById('linkDevisBox').style.display='block';this.style.display='none'" style="margin-left:6px;font-size:10px;background:none;border:none;color:#1976d2;cursor:pointer;text-decoration:underline">changer</button>
+                {% endif %}
+            {% else %}
+                <span style="color:#c53030;font-weight:600">Non rattaché</span>
+            {% endif %}
+            {% if 'project_material' in permissions or user_role in ('admin','dg','directeur','coordinateur','commercial') %}
+            <div id="linkDevisBox" style="{% if project.devis_reference %}display:none;{% endif %}margin-top:6px">
+                <form method="post" action="/projects/{{ project.id }}/link-devis" style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">
+                    <input type="text" name="devis_ref" list="devisRefList{{ project.id }}" autocomplete="off" placeholder="🔍 Tapez la référence du devis…" style="font-size:11px;padding:6px 8px;border:1.5px solid #cfe0db;border-radius:6px;width:230px">
+                    <datalist id="devisRefList{{ project.id }}">
+                        {% for d in devis_available %}<option value="{{ d.reference }}">{% if d.client_name %}{{ d.client_name }}{% endif %}{% if d.total_ttc and can_view_costs %} · {{ '{:,.0f}'.format(d.total_ttc).replace(',', ' ') }} F{% endif %}</option>{% endfor %}
+                    </datalist>
+                    <button type="submit" class="btn btn-sm" style="background:#1A7A6D;color:#fff;font-size:10px">Rattacher</button>
+                </form>
+                <div style="font-size:10px;color:#999;margin-top:3px">{{ devis_available|length }} devis disponible(s) — tapez une référence (ex. PRO-000019) pour le retrouver.</div>
+            </div>
+            {% endif %}
+        </td></tr>
+        {% if can_view_costs %}
+        <tr><td style="padding:4px 0;color:#888">Total</td><td><strong>{{ '{:,.0f}'.format(project.total_amount or 0) }} F</strong></td></tr>
+        <tr><td style="padding:4px 0;color:#888">Acompte</td><td>{{ '{:,.0f}'.format(project.acompte_amount or 0) }} F</td></tr>
+        <tr><td style="padding:4px 0;color:#888">Solde</td><td>{{ '{:,.0f}'.format(project.solde_amount or 0) }} F</td></tr>
+        {% endif %}
+        <tr><td style="padding:4px 0;color:#888">Coordinateur</td><td>{{ project.coordinator.full_name if project.coordinator else '-' }}</td></tr>
+        <tr><td style="padding:4px 0;color:#888">Date début</td><td>{{ project.start_date or '-' }}</td></tr>
+        <tr><td style="padding:4px 0;color:#888">Fin prévue</td><td>{{ project.end_date_planned or '-' }}</td></tr>
+        <tr><td style="padding:4px 0;color:#888">Livré le</td><td>{{ project.delivery_date or '-' }}</td></tr>
+        {% if project.delivery_signed_by %}<tr><td style="padding:4px 0;color:#888">Signé par</td><td>{{ project.delivery_signed_by }}</td></tr>{% endif %}
+        {% if project.qc_rejected_count and project.qc_rejected_count > 0 %}<tr><td style="padding:4px 0;color:#c53030">QC rejets</td><td style="color:#c53030;font-weight:700">{{ project.qc_rejected_count }}</td></tr>{% endif %}
+    </table>
+    {# v148 : MG ne peut pas modifier la planification #}
+    {% if project.status not in ('cloture',) and full_view and user_role not in ('mg','moyens_generaux','magasinier') %}
+    <button class="btn btn-outline btn-sm" onclick="document.getElementById('editInfoM').classList.add('active')" style="margin-top:10px;width:100%">✏️ Modifier les informations</button>
+    <button class="btn btn-outline btn-sm" onclick="document.getElementById('planM').classList.add('active')" style="margin-top:6px;width:100%">📅 Modifier planning</button>
+    {% endif %}
+</div></div>
+
+{# v278 : modal d'édition des informations (acompte, solde, dates) #}
+{% if project.status not in ('cloture',) and full_view and user_role not in ('mg','moyens_generaux','magasinier') %}
+<div class="modal-bg" id="editInfoM"><div class="modal" style="max-width:480px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+        <h3 style="margin:0">✏️ Modifier les informations</h3>
+        <button type="button" onclick="this.closest('.modal-bg').classList.remove('active')" style="border:none;background:none;font-size:20px;cursor:pointer;color:#888">✕</button>
+    </div>
+    <form method="post" action="/projects/{{ project.id }}/info/update">
+        {% if can_view_costs %}
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
+            <div><label style="font-size:12px;color:#555;font-weight:600">Acompte versé (F)</label>
+                <input type="number" step="1" name="acompte_amount" id="ei_acompte" value="{{ project.acompte_amount or 0 }}" oninput="eiSolde()" style="width:100%;padding:7px;border:1.5px solid #ddd;border-radius:7px"></div>
+            <div><label style="font-size:12px;color:#555;font-weight:600">Solde restant (F)</label>
+                <input type="number" step="1" name="solde_amount" id="ei_solde" value="{{ project.solde_amount or 0 }}" style="width:100%;padding:7px;border:1.5px solid #ddd;border-radius:7px"></div>
+        </div>
+        <div style="font-size:11px;color:#888;margin-bottom:10px">Total du projet : <b>{{ '{:,.0f}'.format(project.total_amount or 0) }} F</b> — le solde est recalculé automatiquement (Total − Acompte), modifiable à la main.</div>
+        {% endif %}
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
+            <div><label style="font-size:12px;color:#555;font-weight:600">Date début</label>
+                <input type="date" name="start_date" value="{{ (project.start_date or '')[:10] }}" style="width:100%;padding:7px;border:1.5px solid #ddd;border-radius:7px"></div>
+            <div><label style="font-size:12px;color:#555;font-weight:600">Fin prévue</label>
+                <input type="date" name="end_date_planned" value="{{ (project.end_date_planned or '')[:10] }}" style="width:100%;padding:7px;border:1.5px solid #ddd;border-radius:7px"></div>
+        </div>
+        <div style="margin-bottom:14px"><label style="font-size:12px;color:#555;font-weight:600">Livré le</label>
+            <input type="date" name="delivery_date" value="{{ (project.delivery_date or '')[:10] }}" style="width:100%;padding:7px;border:1.5px solid #ddd;border-radius:7px"></div>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+            <button type="button" class="btn btn-outline btn-sm" onclick="this.closest('.modal-bg').classList.remove('active')">Annuler</button>
+            <button type="submit" class="btn btn-sm" style="background:#1A7A6D;color:#fff">💾 Enregistrer</button>
+        </div>
+    </form>
+</div></div>
+<script>
+function eiSolde(){ var t={{ project.total_amount or 0 }}; var a=parseFloat(document.getElementById('ei_acompte').value||0); var s=document.getElementById('ei_solde'); if(s) s.value=Math.max(0, Math.round(t-a)); }
+</script>
+{% endif %}
+
+{% if project.delivery_date or project.status in ('livre','attente_solde','solde','contrat_oui','contrat_non','cloture') %}
+<div class="card" style="margin-bottom:14px"><div class="card-body">
+    <h3 style="margin:0 0 10px;font-size:14px;color:#1A7A6D">📄 Documents</h3>
+    <div style="display:flex;flex-direction:column;gap:6px">
+        <a href="/projects/{{ project.id }}/fiche-planification.pdf" target="_blank" style="display:flex;align-items:center;gap:8px;padding:8px;background:#e3f2fd;border-radius:6px;text-decoration:none;color:#1565c0;font-size:12px">📄 <span>Fiche de planification</span></a>
+        <a href="/projects/{{ project.id }}/bon-livraison.pdf" target="_blank" style="display:flex;align-items:center;gap:8px;padding:8px;background:#fff3e0;border-radius:6px;text-decoration:none;color:#b8561f;font-size:12px">📄 <span>Bon de livraison</span>{% if project.delivery_pv_generated %}<span style="margin-left:auto;color:#2e7d32">✓</span>{% endif %}</a>
+        <a href="/projects/{{ project.id }}/abe.pdf" target="_blank" style="display:flex;align-items:center;gap:8px;padding:8px;background:#e8f5e9;border-radius:6px;text-decoration:none;color:#2e7d32;font-size:12px">📄 <span>ABE (Attestation Bonne Exécution)</span>{% if project.delivery_abe_generated %}<span style="margin-left:auto">✓</span>{% endif %}</a>
+    </div>
+</div></div>
+{% endif %}
+
+<div class="card"><div class="card-body">
+    <h3 style="margin:0 0 10px;font-size:14px;color:#1A7A6D">📜 Historique ({{ project.history|length }})</h3>
+    <div style="max-height:400px;overflow-y:auto">
+    {% for h in project.history %}
+    <div style="border-left:3px solid #1A7A6D;padding:6px 10px;margin-bottom:6px;background:#f8faf9;border-radius:0 4px 4px 0">
+        <div style="font-size:11px;color:#666">{{ h.created_at[:16] if h.created_at else '' }}</div>
+        <div style="font-size:12px;margin-top:2px"><strong>{{ h.actor_name or 'Système' }}</strong></div>
+        {% if h.from_status and h.to_status %}
+        <div style="font-size:11px;color:#888;margin-top:2px">{{ h.from_status }} → <strong style="color:#1A7A6D">{{ h.to_status }}</strong></div>
+        {% endif %}
+        {% if h.comment %}<div style="font-size:11px;color:#555;margin-top:2px;font-style:italic">{{ h.comment }}</div>{% endif %}
+    </div>
+    {% endfor %}
+    </div>
+</div></div>
+
+</div>
+</div>
+
+<!-- Modals -->
+<div class="modal-bg" id="addTeamM"><div class="modal"><h3>👷 Ajouter un membre</h3>
+<form method="post" action="/projects/{{ project.id }}/team/add">
+    <div class="form-group"><label>Technicien *</label>
+        <select name="user_id" required>
+            <option value="">— Sélectionner —</option>
+            {% for u in available_techs %}<option value="{{ u.id }}">{{ u.full_name or u.username }} ({{ u.role }})</option>{% endfor %}
+        </select></div>
+    <div class="form-group"><label>Rôle</label>
+        <select name="role">
+            <option value="technicien">Technicien</option>
+            <option value="chef_equipe">Chef d'équipe</option>
+            <option value="assistant">Assistant</option>
+        </select></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button type="button" class="btn btn-outline" onclick="document.getElementById('addTeamM').classList.remove('active')">Annuler</button>
+        <button type="submit" class="btn btn-primary">✅ Affecter</button>
+    </div>
+</form></div></div>
+
+<div class="modal-bg" id="addMatM"><div class="modal" style="max-width:650px"><h3>📦 Ajouter du matériel</h3>
+<form method="post" action="/projects/{{ project.id }}/material/add">
+    <div class="form-group">
+        <label>Article catalogue (recherche rapide)</label>
+        <input type="text" id="art_search" list="art_list" placeholder="🔍 Tapez le nom ou la référence..." 
+            style="padding:10px 12px;border:1.5px solid #1A7A6D;border-radius:7px;width:100%">
+        <datalist id="art_list">
+            {% for e in mg_equips %}<option value="{{ e.reference }} — {{ e.nom }}" data-id="{{ e.id }}" data-stock="{{ e.stock_actuel or 0 }}" data-unite="{{ e.unite or 'unité' }}" data-prix="{{ e.prix_unitaire or 0 }}">{% endfor %}
+        </datalist>
+        <p style="font-size:11px;color:#666;margin-top:4px">📋 {{ mg_equips|length }} articles disponibles dans le catalogue RAMYA</p>
+        <input type="hidden" name="mg_equipement_id" id="mg_equipement_id" value="">
+    </div>
+    
+    <!-- Aperçu article sélectionné -->
+    <div id="art_preview" style="display:none;background:#e8f5e9;border-left:4px solid #2e7d32;padding:10px 12px;border-radius:6px;margin-bottom:14px;font-size:12px">
+        <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <div><strong style="color:#1b5e20">📦 <span id="prev_name"></span></strong></div>
+            <div><span style="background:#fff;color:#1b5e20;padding:2px 8px;border-radius:10px;font-weight:700">Stock actuel : <span id="prev_stock">0</span> <span id="prev_unite"></span></span></div>
+        </div>
+        <div style="font-size:11px;color:#558b2f;margin-top:4px">💰 Prix d'achat : <strong><span id="prev_prix">0</span> FCFA</strong></div>
+    </div>
+    
+    <div class="form-row">
+        <div class="form-group" style="flex:2"><label>Désignation *</label>
+            <input type="text" name="material_name" id="material_name" required placeholder="Sera rempli automatiquement"></div>
+        <div class="form-group"><label>Quantité *</label>
+            <input type="number" name="quantity" value="1" min="1" required></div>
+        <div class="form-group"><label>Unité</label>
+            <input type="text" name="unite" id="unite_field" value="unité"></div>
+    </div>
+    <div class="form-group"><label>Notes</label><textarea name="notes" rows="2" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:7px"></textarea></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button type="button" class="btn btn-outline" onclick="document.getElementById('addMatM').classList.remove('active')">Annuler</button>
+        <button type="submit" class="btn btn-primary">✅ Ajouter</button>
+    </div>
+</form>
+
+<script>
+(function() {
+    // Stockage des données articles
+    const articles = {
+        {% for e in mg_equips %}"{{ e.reference }} — {{ e.nom|replace('"','\\"') }}": {id:{{ e.id }}, name:"{{ e.nom|replace('"','\\"') }}", stock:{{ e.stock_actuel or 0 }}, unite:"{{ e.unite or 'unité' }}", prix:{{ e.prix_unitaire or 0 }}},
+        {% endfor %}
+    };
+    const search = document.getElementById('art_search');
+    if (!search) return;
+    search.addEventListener('input', function() {
+        const val = this.value;
+        const data = articles[val];
+        if (data) {
+            document.getElementById('mg_equipement_id').value = data.id;
+            document.getElementById('material_name').value = data.name;
+            document.getElementById('unite_field').value = data.unite;
+            // Preview
+            document.getElementById('prev_name').textContent = data.name;
+            document.getElementById('prev_stock').textContent = data.stock;
+            document.getElementById('prev_unite').textContent = data.unite;
+            document.getElementById('prev_prix').textContent = data.prix.toLocaleString('fr-FR');
+            document.getElementById('art_preview').style.display = 'block';
+        } else {
+            document.getElementById('mg_equipement_id').value = '';
+            document.getElementById('art_preview').style.display = 'none';
+        }
+    });
+})();
+</script>
+</div></div>
+
+<div class="modal-bg" id="addProgM"><div class="modal"><h3>📝 Rapport d'avancement</h3>
+<form method="post" action="/projects/{{ project.id }}/progress">
+    <div class="form-group"><label>Progression (%)</label>
+        <input type="range" name="progress_pct" min="0" max="100" value="50" oninput="this.nextElementSibling.textContent=this.value+'%'">
+        <span style="font-weight:700;color:#1A7A6D">50%</span></div>
+    <div class="form-group"><label>Description des travaux</label>
+        <textarea name="description" rows="3" required style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:7px"></textarea></div>
+    <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;padding:10px;background:#fff3e0;border-radius:6px;margin-bottom:10px">
+        <input type="checkbox" name="is_final" value="1">
+        <span>🏁 <strong>Travaux terminés</strong> — passe au contrôle qualité</span>
+    </label>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button type="button" class="btn btn-outline" onclick="document.getElementById('addProgM').classList.remove('active')">Annuler</button>
+        <button type="submit" class="btn btn-primary">✅ Enregistrer</button>
+    </div>
+</form></div></div>
+
+<div class="modal-bg" id="planM"><div class="modal"><h3>📅 Planning</h3>
+<form method="post" action="/projects/{{ project.id }}/plan">
+    <div class="form-row">
+        <div class="form-group"><label>Date début</label><input type="date" name="start_date" value="{{ project.start_date or '' }}"></div>
+        <div class="form-group"><label>Date fin prévue</label><input type="date" name="end_date_planned" value="{{ project.end_date_planned or '' }}"></div>
+    </div>
+    <div class="form-group"><label>Coordinateur</label>
+        <select name="coordinator_id">
+            <option value="">— Inchangé —</option>
+            {% for u in available_techs %}<option value="{{ u.id }}" {% if project.coordinator_id == u.id %}selected{% endif %}>{{ u.full_name or u.username }}</option>{% endfor %}
+        </select></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button type="button" class="btn btn-outline" onclick="document.getElementById('planM').classList.remove('active')">Annuler</button>
+        <button type="submit" class="btn btn-primary">💾 Enregistrer</button>
+    </div>
+</form></div></div>
+
+<!-- v86 : Modal livraison OBLIGATOIRE -->
+<div class="modal-bg" id="deliveryM"><div class="modal" style="max-width:560px"><h3>🚚 Livraison du projet</h3>
+<form method="post" action="/projects/{{ project.id }}/delivery" id="deliveryForm">
+    <div style="background:#e3f2fd;padding:12px;border-radius:6px;font-size:12px;color:#1565c0;margin-bottom:14px">
+        📋 <strong>Étape obligatoire</strong> avant transfert à la comptabilité. Le client signe le BL et l'ABE.
+    </div>
+    <div class="form-row">
+        <div class="form-group"><label>Date de livraison *</label>
+            <input type="date" name="delivery_date" required value="{{ project.delivery_date or '' }}"></div>
+        <div class="form-group"><label>Signé par (client) *</label>
+            <input type="text" name="delivery_signed_by" required placeholder="Ex: M. KOFFI" value="{{ project.delivery_signed_by or '' }}"></div>
+    </div>
+    <div class="form-group"><label>Notes livraison</label>
+        <textarea name="delivery_notes" rows="2" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:7px">{{ project.delivery_notes or '' }}</textarea></div>
+    <div style="background:#fff3e0;padding:12px;border-radius:6px;margin-bottom:14px">
+        <strong style="color:#b8561f;font-size:13px">📄 Documents :</strong>
+        <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px">
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer">
+                <input type="checkbox" name="pv_generated" value="1" {% if project.delivery_pv_generated %}checked{% endif %}>
+                <span>Bon de livraison signé</span>
+                <a href="/projects/{{ project.id }}/bon-livraison.pdf" target="_blank" style="margin-left:auto;color:#1976d2;font-size:11px;font-weight:700">📄 Télécharger BL</a>
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer">
+                <input type="checkbox" name="abe_generated" value="1" {% if project.delivery_abe_generated %}checked{% endif %}>
+                <span>ABE générée</span>
+                <a href="/projects/{{ project.id }}/abe.pdf" target="_blank" style="margin-left:auto;color:#2e7d32;font-size:11px;font-weight:700">📄 Télécharger ABE</a>
+            </label>
+        </div>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
+        <button type="button" class="btn btn-outline" onclick="document.getElementById('deliveryM').classList.remove('active')">Annuler</button>
+        <button type="submit" class="btn btn-primary">💾 Enregistrer la livraison</button>
+        <button type="button" class="btn" style="background:#1A7A6D;color:#fff" onclick="submitAndAdvance()">🚚 Enregistrer + Marquer livré</button>
+    </div>
+</form>
+<script>
+function submitAndAdvance() {
+    var form = document.getElementById('deliveryForm');
+    var fd = new FormData(form);
+    if (!fd.get('delivery_signed_by') || !fd.get('delivery_signed_by').trim()) {
+        alert('Le nom du signataire est requis');
+        return;
+    }
+    fetch(form.action, {method:'POST', body:fd}).then(function() {
+        var advForm = document.createElement('form');
+        advForm.method = 'POST';
+        advForm.action = '/projects/{{ project.id }}/advance';
+        var inp = document.createElement('input');
+        inp.name = 'to_status'; inp.value = 'livre';
+        advForm.appendChild(inp);
+        document.body.appendChild(advForm);
+        advForm.submit();
+    });
+}
+</script>
+</div></div>
+
+{% endblock %}

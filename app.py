@@ -56759,8 +56759,27 @@ def project_link_devis(pid):
         return redirect('/projects')
     proj = dict(proj)
     devis_id = (request.form.get('devis_id') or '').strip()
+    devis_ref = (request.form.get('devis_ref') or '').strip()
 
-    # Détachement explicite
+    # v278f : saisie par RÉFÉRENCE (datalist) → résoudre l'id du devis
+    if not devis_id and devis_ref:
+        _row = conn.execute(
+            "SELECT id FROM devis WHERE UPPER(TRIM(reference))=UPPER(TRIM(?)) "
+            "AND id NOT IN (SELECT devis_id FROM wf_projects WHERE devis_id IS NOT NULL AND id<>?) LIMIT 1",
+            (devis_ref, pid)).fetchone()
+        if not _row:
+            # tolérance : correspondance partielle sur la référence
+            _row = conn.execute(
+                "SELECT id FROM devis WHERE UPPER(REPLACE(reference,' ',''))=UPPER(REPLACE(?,' ','')) LIMIT 1",
+                (devis_ref,)).fetchone()
+        if _row:
+            devis_id = str(_row['id'])
+        else:
+            conn.close()
+            flash("Devis « %s » introuvable. Vérifiez la référence." % devis_ref, "error")
+            return redirect('/projects/%s' % pid)
+
+    # Détachement explicite (aucune référence ni id fournis)
     if not devis_id:
         conn.execute("UPDATE wf_projects SET devis_id=NULL, devis_reference='' WHERE id=?", (pid,))
         conn.commit(); conn.close()
