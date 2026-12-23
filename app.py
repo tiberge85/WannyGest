@@ -56866,6 +56866,41 @@ def project_material_import_devis(pid):
     return redirect(f'/projects/{pid}')
 
 
+@app.route('/projects/<int:pid>/devis.pdf')
+@project_access_required
+def project_devis_pdf(pid):
+    """v278g : PDF du devis rattaché au projet — accessible à tout utilisateur ayant accès au
+    projet (sans exiger la permission proforma), pour le bouton « voir » du roadmap."""
+    conn = _gdb()
+    prow = conn.execute("SELECT devis_id FROM wf_projects WHERE id=?", (pid,)).fetchone()
+    conn.close()
+    if not prow or not prow['devis_id']:
+        flash("Aucun devis rattaché à ce projet.", "error")
+        return redirect('/projects/%s' % pid)
+    devis = get_devis_by_id(prow['devis_id'])
+    if not devis:
+        flash("Devis introuvable.", "error")
+        return redirect('/projects/%s' % pid)
+    try:
+        export_dir = os.path.join(app.config['UPLOAD_FOLDER'], 'devis')
+        os.makedirs(export_dir, exist_ok=True)
+        output = os.path.join(export_dir, "%s.pdf" % devis['reference'])
+        devis['date'] = (devis.get('created_at') or '')[:10]
+        devis.setdefault('tva_active', devis.get('tva_active') or False)
+        devis.setdefault('tva_rate', devis.get('tva_rate') or 18)
+        devis.setdefault('tva_amount', devis.get('tva_amount') or 0)
+        if not devis.get('redacteur'):
+            u = get_user_by_id(devis.get('created_by')) if devis.get('created_by') else None
+            devis['redacteur'] = u['full_name'] if u else ''
+        logo_r = next((os.path.join(BASE_DIR, n) for n in ["logo_ramya.png", "logo_wannygest.png"]
+                       if os.path.exists(os.path.join(BASE_DIR, n))), None)
+        generate_devis_pdf(devis, output, logo_path=logo_r, doc_params=get_doc_params())
+        return send_file(output, as_attachment=False, download_name="%s.pdf" % devis['reference'])
+    except Exception as e:
+        flash("Erreur génération PDF : %s" % e, "error")
+        return redirect('/projects/%s' % pid)
+
+
 def _import_devis_materials(conn, pid, devis_id):
     """v273b : importe les lignes d'un devis dans la liste matériel du projet (wf_project_materials).
     La liste à cocher par les Moyens généraux se base ainsi sur le devis. On tente de rattacher
