@@ -47,6 +47,9 @@
         <div class="pi-label">MONTANT</div><div class="pi-val pi-amount">{{ '{:,.0f}'.format(s.montant) }} FCFA</div>
         <div class="pi-label">NATURE</div><div class="pi-val">{% if s.nature=='cheque' %}☑ Chèque{% else %}☐ Chèque{% endif %} · {% if s.nature=='virement' %}☑ Virement{% else %}☐ Virement{% endif %} · {% if s.nature=='espece' %}☑ Espèce{% else %}☐ Espèce{% endif %}</div>
         <div class="pi-label">MOTIF</div><div class="pi-val">{{ s.motif or '-' }}</div>
+        {% if s.project_reference or s.project_id %}
+        <div class="pi-label">PROJET</div><div class="pi-val"><strong style="color:#1A7A6D">🗂️ {{ s.project_reference or ('Projet #' ~ s.project_id) }}</strong>{% if s.project_id %} <a href="/projects/{{ s.project_id }}" style="font-size:11px">voir</a>{% endif %}</div>
+        {% endif %}
         <div class="pi-label">Demandeur</div><div class="pi-val">{{ s.demandeur_name or '-' }}</div>
     </div>
     

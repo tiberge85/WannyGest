@@ -40,7 +40,32 @@
             <label style="font-size:13px;cursor:pointer"><input type="radio" name="nature" value="virement"> 🏦 Virement</label>
         </div></div>
     <div class="form-group"><label>Motif de la sortie *</label><textarea name="motif" rows="3" style="width:100%;padding:10px;border:1.5px solid #ddd;border-radius:8px;font-size:13px" required placeholder="Ex: Achat fournitures bureau, transport..."></textarea></div>
-    
+
+    <!-- v279 : rattachement éventuel à un projet -->
+    <div class="form-group" style="background:#f4f8f7;border:1px solid #d5e8e4;border-radius:10px;padding:12px;margin-bottom:14px">
+        <label style="font-size:13px;font-weight:700;color:#1A7A6D;display:flex;align-items:center;gap:8px;cursor:pointer">
+            <input type="checkbox" id="isProjet" onchange="toggleProjet()" style="width:17px;height:17px"> 🗂️ Cette demande est faite dans le cadre d'un projet
+        </label>
+        <div id="projetBox" style="display:none;margin-top:10px">
+            <input type="hidden" name="project_id" id="projId">
+            <input type="text" id="projSearch" onkeyup="projFilter()" onfocus="document.getElementById('projList').style.display='block'" autocomplete="off" placeholder="🔍 Tapez le nom ou la référence du projet…" style="width:100%;max-width:440px;padding:9px 12px;border:1.5px solid #cfe0db;border-radius:8px;font-size:13px">
+            <div id="projList" style="display:none;margin-top:4px;max-height:220px;overflow-y:auto;border:1.5px solid #e0e8e5;border-radius:8px;max-width:440px">
+                {% for pr in projets_list %}
+                <div class="proj-opt" data-txt="{{ ((pr.reference or '') ~ ' ' ~ (pr.title or '') ~ ' ' ~ (pr.client_name or ''))|lower }}" onclick="projPick('{{ pr.id }}', this)" style="padding:7px 10px;cursor:pointer;font-size:12.5px;border-bottom:1px solid #f0f4f3">
+                    <b>{{ pr.reference }}</b>{% if pr.title %} — {{ pr.title }}{% endif %}{% if pr.client_name %}<br><span style="font-size:10px;color:#888">{{ pr.client_name }}</span>{% endif %}
+                </div>
+                {% endfor %}
+                {% if not projets_list %}<div style="padding:8px;font-size:11px;color:#999">Aucun projet actif.</div>{% endif %}
+            </div>
+            <div id="projChosen" style="font-size:11.5px;color:#1A7A6D;margin-top:5px;font-weight:600"></div>
+        </div>
+    </div>
+    <script>
+    function toggleProjet(){var on=document.getElementById('isProjet').checked;document.getElementById('projetBox').style.display=on?'block':'none';if(!on){document.getElementById('projId').value='';var s=document.getElementById('projSearch');if(s)s.value='';var c=document.getElementById('projChosen');if(c)c.textContent='';}}
+    function projFilter(){var q=(document.getElementById('projSearch').value||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');var L=document.getElementById('projList');L.style.display='block';L.querySelectorAll('.proj-opt').forEach(function(o){var t=(o.getAttribute('data-txt')||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'');o.style.display=t.indexOf(q)>-1?'':'none';});}
+    function projPick(id,el){document.getElementById('projId').value=id;document.getElementById('projSearch').value=el.textContent.trim().replace(/\s+/g,' ');el.parentNode.querySelectorAll('.proj-opt').forEach(function(o){o.style.background='';});el.style.background='#e8f5e9';el.parentNode.style.display='none';document.getElementById('projChosen').textContent='✅ Projet rattaché';}
+    </script>
+
     <!-- Signature du bénéficiaire -->
     <div style="border:1px solid #eee;border-radius:10px;padding:14px;margin-bottom:14px;background:#f8faf9">
         <label style="font-size:13px;font-weight:700;color:#1e1e2d;display:block;margin-bottom:6px">✍️ Signature du bénéficiaire</label>

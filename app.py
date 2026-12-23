@@ -5153,6 +5153,7 @@ def _ensure_caisse_sorties_cols(conn):
             'paiement_partiel': 'INTEGER DEFAULT 0',
             'refus_motif': 'TEXT', 'refus_par': 'TEXT', 'refus_par_role': 'TEXT',
             'refus_at': 'TEXT', 'valideur_role': 'TEXT',
+            'project_id': 'INTEGER', 'project_reference': 'TEXT',  # v279 : demande liée à un projet
         }
         for _col, _ddl in needed.items():
             if _col not in have:
@@ -38205,15 +38206,30 @@ def caisse_demande():
         # v114 : Caisse de fonctionnement FORCÉE — plus de sélection manuelle
         caisse_id = get_caisse_fonctionnement_id()
         department = (request.form.get('department','') or '').strip() or None
+        try: _ensure_caisse_sorties_cols(conn)
+        except Exception: pass
+        # v279 : rattachement éventuel à un projet (demande dans le cadre d'un projet)
+        _proj_id = (request.form.get('project_id') or '').strip()
+        _proj_ref = None
+        if _proj_id and _proj_id.isdigit():
+            try:
+                _pr = conn.execute("SELECT reference FROM wf_projects WHERE id=?", (int(_proj_id),)).fetchone()
+                _proj_ref = _pr['reference'] if _pr else None
+            except Exception:
+                _proj_ref = None
+        else:
+            _proj_id = None
         try:
             conn.execute("""INSERT INTO caisse_sorties (reference, date, beneficiaire, type_beneficiaire,
-                montant, nature, motif, demandeur_id, demandeur_name, sig_beneficiaire, caisse_id, department)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                montant, nature, motif, demandeur_id, demandeur_name, sig_beneficiaire, caisse_id, department,
+                project_id, project_reference)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (ref, request.form.get('date', datetime.now().strftime('%Y-%m-%d')),
                  request.form['beneficiaire'], request.form.get('type_beneficiaire', 'particulier'),
                  montant, request.form.get('nature', 'espece'), request.form.get('motif', ''),
                  session['user_id'], user['full_name'] if user else '?',
-                 request.form.get('sig_beneficiaire', ''), caisse_id, department))
+                 request.form.get('sig_beneficiaire', ''), caisse_id, department,
+                 int(_proj_id) if _proj_id else None, _proj_ref))
         except:
             # Fallback sans caisse_id/department
             conn.execute("""INSERT INTO caisse_sorties (reference, date, beneficiaire, type_beneficiaire,
@@ -38278,9 +38294,17 @@ def caisse_demande():
         if sig_row:
             user_signature = sig_row['signature_data']
     except: pass
+    # v279 : liste des projets pour rattachement (recherche par nom ou référence)
+    projets_list = []
+    try:
+        projets_list = [dict(r) for r in conn.execute(
+            "SELECT id, reference, title, client_name FROM wf_projects "
+            "WHERE COALESCE(status,'') NOT IN ('cloture','annule') ORDER BY created_at DESC LIMIT 500").fetchall()]
+    except Exception:
+        projets_list = []
     conn.close()
-    return render_template('caisse_demande.html', page='caisse_sortie', caisses=caisses, 
-        caisse_fonct=caisse_fonct, user_signature=user_signature)
+    return render_template('caisse_demande.html', page='caisse_sortie', caisses=caisses,
+        caisse_fonct=caisse_fonct, user_signature=user_signature, projets_list=projets_list)
 
 @app.route('/caisse-sortie/<int:sid>/valider')
 @login_required
