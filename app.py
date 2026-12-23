@@ -8903,8 +8903,18 @@ def clients_delete_bulk():
     deleted = 0
     errors = []
     
+    _u_bulk = get_user_by_id(session.get('user_id')) if session.get('user_id') else None
     for cid in ids:
         try:
+            # v276 : instantané AVANT détachement/suppression → restaurable dans la corbeille
+            try:
+                _snp, _nm, _sts = _build_entity_delete_snapshot(conn, 'clients', cid, 'client_id', 'name')
+                if _snp:
+                    _save_trash_snapshot(conn, 'client', cid, _nm, _snp, _sts,
+                                         session.get('user_id'), (_u_bulk.get('full_name') if _u_bulk else '') or '')
+            except Exception as _e:
+                print("[v276] bulk snapshot err: %s" % _e, flush=True)
+
             # Détacher les enregistrements liés (préserver l'historique)
             unlink_tables = [
                 ('invoices','client_id'),('devis','client_id'),('jobs','client_id'),
@@ -8917,7 +8927,7 @@ def clients_delete_bulk():
             for tbl, col in unlink_tables:
                 try: conn.execute(f"UPDATE {tbl} SET {col}=NULL WHERE {col}=?", (cid,))
                 except Exception: pass  # table peut ne pas exister
-            
+
             # Supprimer
             cur = conn.execute("DELETE FROM clients WHERE id=?", (cid,))
             if cur.rowcount > 0:
@@ -8981,9 +8991,27 @@ def clients_edit(cid):
 @app.route('/clients/delete/<int:cid>')
 @permission_required('clients_edit')
 def clients_delete(cid):
+    # v276 : préparer l'instantané AVANT suppression (les liens seront détachés par delete_client)
+    _snap = _name = _stats = None
+    try:
+        _cs = _gdb()
+        _snap, _name, _stats = _build_entity_delete_snapshot(_cs, 'clients', cid, 'client_id', 'name')
+        _cs.close()
+    except Exception as _e:
+        print("[v276] clients_delete snapshot prep err: %s" % _e, flush=True)
     ok = delete_client(cid)
     if ok:
-        flash("✅ Client supprimé", "success")
+        # Sauver l'instantané UNIQUEMENT si la suppression a réussi
+        if _snap:
+            try:
+                _cs2 = _gdb()
+                _u = get_user_by_id(session.get('user_id')) if session.get('user_id') else None
+                _save_trash_snapshot(_cs2, 'client', cid, _name, _snap, _stats,
+                                     session.get('user_id'), (_u.get('full_name') if _u else '') or '')
+                _cs2.commit(); _cs2.close()
+            except Exception as _e:
+                print("[v276] clients_delete snapshot save err: %s" % _e, flush=True)
+        flash("✅ Client supprimé (récupérable dans la corbeille)", "success")
     else:
         flash("❌ Impossible de supprimer ce client. Il est probablement référencé par des documents (devis, factures, interventions).", "error")
     return_to = request.args.get('return_to') or request.referrer or ''
@@ -9006,6 +9034,22 @@ def clients_merge():
     if not keep_id or not drop_id:
         flash("Sélectionnez deux clients à fusionner", "error")
         return redirect(request.referrer or url_for('clients_page'))
+    # v276 : instantané du doublon supprimé → récupérable dans la corbeille
+    try:
+        _cs = _gdb()
+        _r = _cs.execute("SELECT * FROM clients WHERE id=?", (drop_id,)).fetchone()
+        if _r:
+            _rowd = dict(_r)
+            _u = get_user_by_id(session.get('user_id')) if session.get('user_id') else None
+            _save_trash_snapshot(_cs, 'client', drop_id, _rowd.get('name'),
+                                 {'_kind': 'generic', 'table': 'clients', 'fk_col': 'client_id',
+                                  'row': _rowd, 'relink': [], 'notes': 'Fusionné vers #%s' % keep_id},
+                                 {'fusion_vers': keep_id}, session.get('user_id'),
+                                 (_u.get('full_name') if _u else '') or '', notes='Fusion de doublon')
+            _cs.commit()
+        _cs.close()
+    except Exception as _e:
+        print("[v276] clients_merge snapshot err: %s" % _e, flush=True)
     result = merge_clients(keep_id, drop_id)
     if result['success']:
         flash(f"✅ {result['message']}", "success")
@@ -18948,7 +18992,11 @@ def corbeille_restore(tid):
         conn.close()
         flash("Snapshot corrompu", "error")
         return redirect('/admin/corbeille')
-    
+
+    # v276 : restauration générique (client, fournisseur, etc.)
+    if isinstance(snapshot, dict) and snapshot.get('_kind') == 'generic':
+        return _restore_generic_snapshot(conn, tid, dict(row), snapshot, user)
+
     # Que faut-il restaurer ?
     do_caisse = request.form.get('restore_caisse') == 'on'
     do_ops = request.form.get('restore_operations') == 'on'
@@ -56998,6 +57046,22 @@ def _dedup_merge(conn, cfg, keep_id, drop_ids):
         conn.execute("PRAGMA foreign_keys=OFF")
     except Exception:
         pass
+    # v276 : instantané de chaque doublon supprimé → récupérable dans la corbeille
+    _ent = 'client' if cfg.get('table') == 'clients' else ('supplier' if cfg.get('table') == 'suppliers' else cfg.get('table'))
+    try:
+        _u = get_user_by_id(session.get('user_id')) if session.get('user_id') else None
+        for _d in drop_ids:
+            _r = conn.execute("SELECT * FROM %s WHERE id=?" % cfg['table'], (_d,)).fetchone()
+            if not _r:
+                continue
+            _rowd = dict(_r)
+            _snap = {'_kind': 'generic', 'table': cfg['table'], 'fk_col': cfg['fk_col'],
+                     'row': _rowd, 'relink': [], 'notes': 'Doublon fusionné vers #%s' % keep_id}
+            _save_trash_snapshot(conn, _ent, _d, _rowd.get(cfg['name_col']), _snap,
+                                 {'fusion_vers': keep_id}, session.get('user_id'),
+                                 (_u.get('full_name') if _u else '') or '', notes='Fusion de doublon')
+    except Exception as _e:
+        print("[v276] dedup snapshot err: %s" % _e, flush=True)
     ph = ','.join('?' * len(drop_ids))
     tabs = _tables_with_col(conn, cfg['fk_col'], exclude=cfg['table'])
     moved = 0
@@ -57119,3 +57183,208 @@ def doublons_merge_all():
         pass
     flash(f"✅ {tot_grp} groupe(s) nettoyé(s) — {tot_del} doublon(s) supprimé(s), {tot_moved} référence(s) transférée(s).", "success")
     return redirect('/admin/doublons')
+
+
+# ==================== v276 : CORBEILLE GÉNÉRIQUE — toute suppression est restaurable ====================
+# Problème : la suppression d'un client (et d'autres entités) ne créait AUCUN instantané →
+# rien dans la corbeille, donc rien à restaurer. On ajoute un format d'instantané générique
+# et une restauration générique (réinsertion de la fiche + rétablissement des liens).
+
+def _build_entity_delete_snapshot(conn, table, row_id, fk_col, name_col):
+    """Construit un instantané générique AVANT suppression : la fiche + les ids des
+    enregistrements liés (qui seront détachés) pour pouvoir tout rétablir à la restauration."""
+    try:
+        r = conn.execute("SELECT * FROM %s WHERE id=?" % table, (row_id,)).fetchone()
+    except Exception:
+        return None, None, None
+    if not r:
+        return None, None, None
+    row = dict(r)
+    relink = []
+    try:
+        tabs = _tables_with_col(conn, fk_col, exclude=table)
+    except Exception:
+        tabs = []
+    for t in tabs:
+        try:
+            cols = [c[1] for c in conn.execute("PRAGMA table_info(%s)" % t).fetchall()]
+            if 'id' not in cols:
+                continue
+            ids = [x[0] for x in conn.execute(
+                "SELECT id FROM %s WHERE %s=?" % (t, fk_col), (row_id,)).fetchall()]
+            if ids:
+                relink.append({'table': t, 'col': fk_col, 'ids': ids})
+        except Exception:
+            pass
+    snap = {'_kind': 'generic', 'table': table, 'fk_col': fk_col, 'row': row, 'relink': relink}
+    stats = {'liens': sum(len(l['ids']) for l in relink), 'tables': len(relink)}
+    return snap, row.get(name_col), stats
+
+
+def _trash_entity(conn, entity_type, table, row_id, fk_col, name_col):
+    """Enregistre l'instantané générique d'une fiche dans la corbeille (sans la supprimer)."""
+    try:
+        snap, name, stats = _build_entity_delete_snapshot(conn, table, row_id, fk_col, name_col)
+        if not snap:
+            return False
+        u = get_user_by_id(session.get('user_id')) if session.get('user_id') else None
+        _save_trash_snapshot(conn, entity_type, row_id, name, snap, stats,
+                             session.get('user_id'), (u.get('full_name') if u else '') or '')
+        return True
+    except Exception as _e:
+        print("[v276] trash snapshot err: %s" % _e, flush=True)
+        return False
+
+
+def _restore_generic_snapshot(conn, tid, trash_row, snapshot, user):
+    """Restaure un instantané générique : réinsère la fiche puis rétablit les liens."""
+    table = snapshot.get('table')
+    row = snapshot.get('row') or {}
+    if not table or not row:
+        conn.close()
+        flash("Instantané vide ou incompatible.", "error")
+        return redirect('/admin/corbeille')
+    try:
+        conn.execute("PRAGMA foreign_keys=OFF")
+    except Exception:
+        pass
+    orig_id = row.get('id')
+    new_id = orig_id
+    try:
+        existing = conn.execute("SELECT id FROM %s WHERE id=?" % table, (orig_id,)).fetchone() if orig_id else None
+        if existing:
+            # L'id original est déjà pris → réinsérer avec un nouvel id
+            cols = [c for c in row.keys() if c != 'id']
+            vals = [row[c] for c in cols]
+            ph = ','.join('?' * len(cols))
+            cur = conn.execute("INSERT INTO %s (%s) VALUES (%s)" % (table, ','.join(cols), ph), vals)
+            new_id = cur.lastrowid
+        else:
+            cols = list(row.keys())
+            vals = [row[c] for c in cols]
+            ph = ','.join('?' * len(cols))
+            conn.execute("INSERT INTO %s (%s) VALUES (%s)" % (table, ','.join(cols), ph), vals)
+            new_id = orig_id
+    except Exception as e:
+        conn.close()
+        flash("Erreur restauration de la fiche : %s" % e, "error")
+        return redirect('/admin/corbeille')
+    # Rétablir les liens (les enregistrements liés existent encore, ils avaient juste été détachés)
+    nrelink = 0
+    for lk in snapshot.get('relink', []):
+        t = lk.get('table'); col = lk.get('col'); ids = lk.get('ids', [])
+        if not t or not col or not ids:
+            continue
+        ph = ','.join('?' * len(ids))
+        try:
+            cur = conn.execute("UPDATE %s SET %s=? WHERE id IN (%s)" % (t, col, ph), [new_id] + ids)
+            nrelink += cur.rowcount or 0
+        except Exception:
+            pass
+    # Réinsérer d'éventuels enregistrements enfants supprimés (format reinsert, fallback)
+    for rk in snapshot.get('reinsert', []):
+        t = rk.get('table'); rows = rk.get('rows', []); col = rk.get('col')
+        for rr in rows:
+            rr = dict(rr)
+            if col and new_id != orig_id:
+                rr[col] = new_id
+            try:
+                cols = list(rr.keys()); vals = [rr[c] for c in cols]; ph = ','.join('?' * len(cols))
+                conn.execute("INSERT OR IGNORE INTO %s (%s) VALUES (%s)" % (t, ','.join(cols), ph), vals)
+            except Exception:
+                pass
+    try:
+        conn.execute("UPDATE trash_snapshots SET restored_at=datetime('now'), restored_by=? WHERE id=?",
+                     (session['user_id'], tid))
+    except Exception:
+        pass
+    conn.commit(); conn.close()
+    try:
+        log_activity(session['user_id'], user['full_name'] if user else '?', 'Corbeille',
+                     "Restauration %s « %s » (%d lien(s) rétabli(s))" % (trash_row['entity_type'], trash_row['entity_name'], nrelink),
+                     request.remote_addr)
+    except Exception:
+        pass
+    flash("✅ « %s » restauré%s." % (trash_row['entity_name'] or 'sans nom',
+          (" — %d lien(s) rétabli(s)" % nrelink) if nrelink else ''), "success")
+    return redirect('/admin/corbeille')
+
+
+# ==================== v277 : PROSPECTION PAR COMMERCIAL (mois / trimestre / année) ====================
+# Demande : savoir à quel commercial appartient un prospect, et combien de prospects chaque
+# commercial a saisis par mois, trimestre, année.
+
+def _prospection_resolve(at, cb, users_map):
+    """Nom du commercial d'un prospect : assigned_to (id ou nom), repli created_by."""
+    at = str(at or '').strip()
+    if at:
+        if at.isdigit():
+            if int(at) in users_map:
+                return users_map[int(at)]
+        else:
+            return at
+    try:
+        if cb is not None and int(cb) in users_map:
+            return users_map[int(cb)]
+    except Exception:
+        pass
+    return '—'
+
+def _prospection_stats(annee):
+    conn = _gdb()
+    try:
+        users_map = {u['id']: ((u['full_name'] if 'full_name' in u.keys() else None) or
+                               (u['username'] if 'username' in u.keys() else None) or ('Utilisateur #%s' % u['id']))
+                     for u in conn.execute("SELECT id, full_name, username FROM users").fetchall()}
+    except Exception:
+        users_map = {}
+    try:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT assigned_to, created_by, created_at FROM prospects").fetchall()]
+    except Exception:
+        rows = []
+    conn.close()
+    annees = set()
+    data = {}
+    totals_month = [0] * 12
+    for r in rows:
+        ca = str(r.get('created_at') or '')
+        if len(ca) < 7:
+            continue
+        try:
+            y = int(ca[0:4]); m = int(ca[5:7])
+        except Exception:
+            continue
+        if not (1 <= m <= 12):
+            continue
+        annees.add(y)
+        if y != annee:
+            continue
+        name = _prospection_resolve(r.get('assigned_to'), r.get('created_by'), users_map)
+        d = data.setdefault(name, {'months': [0] * 12, 'quarters': [0] * 4, 'total': 0})
+        d['months'][m - 1] += 1
+        d['quarters'][(m - 1) // 3] += 1
+        d['total'] += 1
+        totals_month[m - 1] += 1
+    table = sorted(data.items(), key=lambda kv: -kv[1]['total'])
+    tot_quarters = [sum(totals_month[q * 3:q * 3 + 3]) for q in range(4)]
+    grand = sum(totals_month)
+    return {
+        'table': table, 'totals_month': totals_month, 'tot_quarters': tot_quarters,
+        'grand': grand, 'annees': sorted(annees, reverse=True),
+    }
+
+@app.route('/suivi-commercial/prospection')
+@permission_required_any('proforma_edit', 'proforma_view', 'commercial', 'responsable_commercial', 'comptabilite', 'admin', 'clients')
+def suivi_commercial_prospection():
+    """v277 : tableau du nombre de prospects par commercial, par mois/trimestre, pour une année."""
+    try:
+        annee = int(request.args.get('annee') or datetime.now().year)
+    except Exception:
+        annee = datetime.now().year
+    st = _prospection_stats(annee)
+    mois_court = ['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin', 'Juil', 'Aoû', 'Sep', 'Oct', 'Nov', 'Déc']
+    if annee not in st['annees']:
+        st['annees'] = sorted(set(st['annees']) | {annee}, reverse=True)
+    return render_template('suivi_prospection.html', page='suivi_commercial',
+                           annee=annee, mois_court=mois_court, **st)

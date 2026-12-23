@@ -1,0 +1,77 @@
+{% extends "base.html" %}{% block title %}WannyGest - Prospection par commercial{% endblock %}{% block content %}
+<div class="page-header" style="flex-wrap:wrap;gap:8px">
+    <h1 style="margin:0">📇 Prospection par commercial</h1>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+        <form method="get" style="display:inline-flex;gap:6px;align-items:center">
+            <label style="font-size:12px;color:#666">Année</label>
+            <select name="annee" onchange="this.form.submit()" style="padding:5px 8px;border:1.5px solid #ccc;border-radius:7px;font-size:13px">
+                {% for y in annees %}<option value="{{ y }}" {% if y == annee %}selected{% endif %}>{{ y }}</option>{% endfor %}
+            </select>
+        </form>
+        <a href="/suivi-commercial" class="btn btn-sm" style="background:#1A7A6D;color:#fff">📊 Tableau de bord</a>
+        <a href="/prospects" class="btn btn-sm" style="background:#146c66;color:#fff">📇 Liste prospects</a>
+    </div>
+</div>
+
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px">
+    <div class="card"><div class="card-body" style="text-align:center">
+        <div style="font-size:26px;font-weight:700;color:#1A7A6D">{{ grand }}</div>
+        <div style="font-size:12px;color:#666">Prospects en {{ annee }}</div>
+    </div></div>
+    <div class="card"><div class="card-body" style="text-align:center">
+        <div style="font-size:26px;font-weight:700;color:#146c66">{{ table|length }}</div>
+        <div style="font-size:12px;color:#666">Commercial(aux) actif(s)</div>
+    </div></div>
+    {% for q in range(4) %}
+    <div class="card"><div class="card-body" style="text-align:center">
+        <div style="font-size:22px;font-weight:700;color:#0f5a51">{{ tot_quarters[q] }}</div>
+        <div style="font-size:12px;color:#666">Trimestre {{ q + 1 }}</div>
+    </div></div>
+    {% endfor %}
+</div>
+
+<div class="card"><div class="card-body" style="padding:0">
+{% if table %}
+<div class="table-wrap"><table style="width:100%;border-collapse:collapse;font-size:11px;white-space:nowrap">
+    <thead>
+        <tr style="background:#1A7A6D;color:#fff">
+            <th style="text-align:left;padding:8px 10px;position:sticky;left:0;background:#1A7A6D">Commercial</th>
+            {% for q in range(4) %}
+                {% for mi in range(q*3, q*3+3) %}<th style="padding:6px 7px;text-align:center">{{ mois_court[mi] }}</th>{% endfor %}
+                <th style="padding:6px 7px;text-align:center;background:#0f5a51">T{{ q+1 }}</th>
+            {% endfor %}
+            <th style="padding:6px 9px;text-align:center;background:#0b463f">Année</th>
+        </tr>
+    </thead>
+    <tbody>
+    {% for name, d in table %}
+        <tr style="border-bottom:1px solid #eee">
+            <td style="padding:7px 10px;font-weight:600;position:sticky;left:0;background:#fff">{{ name }}</td>
+            {% for q in range(4) %}
+                {% for mi in range(q*3, q*3+3) %}
+                <td style="padding:6px 7px;text-align:center;{% if d.months[mi] %}color:#1A7A6D;font-weight:600{% else %}color:#ccc{% endif %}">{{ d.months[mi] or '·' }}</td>
+                {% endfor %}
+                <td style="padding:6px 7px;text-align:center;font-weight:700;background:#e8f5e9;color:#0f5a51">{{ d.quarters[q] or '·' }}</td>
+            {% endfor %}
+            <td style="padding:6px 9px;text-align:center;font-weight:800;background:#d6ece6;color:#0b463f">{{ d.total }}</td>
+        </tr>
+    {% endfor %}
+    </tbody>
+    <tfoot>
+        <tr style="background:#f1f6f5;border-top:2px solid #1A7A6D">
+            <td style="padding:7px 10px;font-weight:800;position:sticky;left:0;background:#f1f6f5">TOTAL</td>
+            {% for q in range(4) %}
+                {% for mi in range(q*3, q*3+3) %}<td style="padding:6px 7px;text-align:center;font-weight:700">{{ totals_month[mi] or '·' }}</td>{% endfor %}
+                <td style="padding:6px 7px;text-align:center;font-weight:800;background:#cfe8e0">{{ tot_quarters[q] }}</td>
+            {% endfor %}
+            <td style="padding:6px 9px;text-align:center;font-weight:900;background:#bfe0d6">{{ grand }}</td>
+        </tr>
+    </tfoot>
+</table></div>
+{% else %}
+<p style="text-align:center;color:#999;padding:30px;font-size:13px">Aucun prospect enregistré pour {{ annee }}.</p>
+{% endif %}
+</div></div>
+
+<p style="font-size:11px;color:#888;margin-top:10px">💡 Le commercial d'un prospect est celui à qui il est attribué (champ « Commercial / assigné »), sinon la personne qui l'a créé. Le comptage se base sur la date de saisie du prospect.</p>
+{% endblock %}

@@ -3,7 +3,8 @@
 
 </style>
 
-<div class="page-header"><h1>🎯 Prospects</h1></div>
+<div class="page-header" style="flex-wrap:wrap;gap:8px"><h1 style="margin:0">🎯 Prospects</h1>
+<a href="/suivi-commercial/prospection" class="btn btn-sm" style="background:#0f7a5a;color:#fff">📈 Prospects par commercial (mois/trimestre/année)</a></div>
 
 <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap">
     <a href="/prospects" style="padding:5px 13px;border-radius:6px;font-size:12px;font-weight:700;text-decoration:none;border:1px solid #555;{% if not current_status %}background:#555;color:#fff{% else %}color:#555{% endif %}">📋 Toutes {{ stats.get('nouveau',0)+stats.get('contacte',0)+stats.get('qualifie',0)+stats.get('proposition',0)+stats.get('gagne',0)+stats.get('perdu',0) }}</a>
@@ -19,11 +20,12 @@
 
 <div class="card"><div class="card-body" style="padding:0">
 {% if prospects %}<div class="table-wrap"><table id="pTable">
-<thead><tr><th>#</th><th>Nom</th><th>Email</th><th>Téléphone</th><th>Valeur</th><th>Statut</th><th>Source</th><th>Dernier contact</th></tr></thead>
+<thead><tr><th>#</th><th>Nom</th><th>Commercial</th><th>Email</th><th>Téléphone</th><th>Valeur</th><th>Statut</th><th>Source</th><th>Dernier contact</th></tr></thead>
 <tbody>{% for p in prospects %}<tr>
 <td>{{ p.id }}</td>
 <td><strong>{{ p.contact_name or p.company }}</strong>{% if p.company %}<br><span style="font-size:10px;color:#888">{{ p.company }}</span>{% endif %}
 <br><a href="/prospects/view/{{ p.id }}" style="font-size:10px;color:#1a7a6d;font-weight:600">👁️ Voir</a> | <a href="#" style="font-size:10px;color:#1A7A6D" onclick="editProspect({{ p.id }});return false">Editer</a> | <a href="/prospects/delete/{{ p.id }}" style="font-size:10px;color:#c53030" onclick="return confirm('Supprimer ?')">Supprimer</a></td>
+<td style="font-size:11px">{% if p.commercial_name and p.commercial_name != '—' %}<span style="background:#e8f5e9;color:#1a7a6d;padding:2px 7px;border-radius:8px;font-weight:600">{{ p.commercial_name }}</span>{% else %}<span style="color:#c53030">Non attribué</span>{% endif %}</td>
 <td style="font-size:11px">{{ p.email or '-' }}</td>
 <td>{{ p.tel or '-' }}</td>
 <td style="font-weight:600">{% if p.estimated_value %}{{ '{:,.0f}'.format(p.estimated_value) }}{% else %}-{% endif %}</td>

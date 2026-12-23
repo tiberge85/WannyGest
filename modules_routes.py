@@ -90,6 +90,24 @@ def taches_status(tid, status):
 
 # ======================== PROSPECTS / CRM ========================
 
+def _resolve_commercial_name(p, users_map):
+    """v277 : nom du commercial d'un prospect (assigned_to = id ou nom, repli created_by)."""
+    at = str(p.get('assigned_to') or '').strip()
+    if at:
+        if at.isdigit():
+            if int(at) in users_map:
+                return users_map[int(at)]
+        else:
+            return at  # déjà un nom
+    cb = p.get('created_by')
+    try:
+        if cb is not None and int(cb) in users_map:
+            return users_map[int(cb)]
+    except Exception:
+        pass
+    return '—'
+
+
 @modules_bp.route('/prospects')
 @perm_required('clients')
 def prospects():
@@ -99,8 +117,13 @@ def prospects():
     all_p = db_get_all('prospects', where=where)
     stats = {s: db_count('prospects', {'status': s}) for s in valid}
     stats['valeur'] = db_sum('prospects', 'estimated_value', {'status': 'gagne'})
+    # v277 : attribuer chaque prospect à son commercial (assigned_to, repli created_by)
+    _users = get_all_users()
+    _umap = {u['id']: (u.get('full_name') or u.get('username') or '') for u in _users}
+    for _p in all_p:
+        _p['commercial_name'] = _resolve_commercial_name(_p, _umap)
     return render_template('mod_prospects.html', page='prospects', prospects=all_p, stats=stats,
-                           users=get_all_users(), current_status=(status if status in valid else ''))
+                           users=_users, current_status=(status if status in valid else ''))
 
 @modules_bp.route('/prospects/add', methods=['POST'])
 @perm_required('clients')
