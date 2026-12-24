@@ -31019,9 +31019,14 @@ def project_advance(pid):
     # v156 : Seul le commercial (et admin/dg) peut démarrer un projet (valide → demarre)
     user_pa = get_user_by_id(session.get('user_id', 0))
     if current == 'valide' and to_status == 'demarre':
-        if not user_pa or user_pa['role'] not in ('admin', 'dg', 'directeur', 'commercial'):
+        _pa_role = (user_pa['role'] if user_pa else '')
+        _pa_perms = get_role_permissions(_pa_role) if _pa_role else []
+        _can_start = (_pa_role in ('admin', 'dg', 'directeur', 'commercial', 'responsable_commercial',
+                                   'coordinateur', 'gestionnaire_projet', 'resp_projet')
+                      or 'admin' in _pa_perms)
+        if not _can_start:
             conn.close()
-            flash("⛔ Seul le commercial (ou la direction) peut démarrer un projet.", "error")
+            flash("⛔ Seul le commercial, la direction ou le coordinateur peut démarrer un projet.", "error")
             return redirect(f'/projects/{pid}')
     
     # v132 : Transitions selon workflow métier strict avec 2 étapes techniques
