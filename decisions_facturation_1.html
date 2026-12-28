@@ -1,0 +1,245 @@
+{% extends "base.html" %}
+{% block title %}WannyGest — Décisions de facturation{% endblock %}
+{% block content %}
+
+<style>
+.tabs { display:flex; gap:4px; border-bottom:2px solid #f29f2f; margin-bottom:14px; flex-wrap:wrap }
+.tab { padding:10px 18px; border-radius:8px 8px 0 0; cursor:pointer; background:#f8f9fa; color:#666; font-weight:600; font-size:13px; text-decoration:none; border:2px solid transparent; border-bottom:none }
+.tab.active { background:#f29f2f; color:#fff; border-color:#f29f2f }
+.tab-badge { background:#fff; color:#c53030; padding:2px 8px; border-radius:10px; font-size:11px; font-weight:800; margin-left:6px }
+.tab.active .tab-badge { background:rgba(255,255,255,0.3); color:#fff }
+.filter-bar { background:#fff; padding:10px; border-radius:8px; margin-bottom:14px; display:flex; gap:8px; flex-wrap:wrap; box-shadow:0 1px 3px rgba(0,0,0,0.06) }
+.filter-bar input, .filter-bar button { padding:7px 10px; border:1.5px solid #ddd; border-radius:6px; font-size:12px }
+.filter-bar button { background:#f29f2f; color:#fff; border-color:#f29f2f; cursor:pointer; font-weight:600 }
+.dec-card { background:#fff; border-radius:10px; padding:14px; margin-bottom:10px; box-shadow:0 1px 3px rgba(0,0,0,0.06); border-left:4px solid #ddd }
+.dec-card.tab-nouvelles { border-left-color:#f29f2f; background:#fff8e1 }
+.dec-card.tab-avec { border-left-color:#2e7d32; background:#f1f8f3 }
+.dec-card.tab-sans { border-left-color:#c53030; background:#fde8e8 }
+.priorite-urgent { background:#c53030; color:#fff; padding:2px 8px; border-radius:4px; font-size:10px }
+.priorite-critique { background:#8b0000; color:#fff; padding:2px 8px; border-radius:4px; font-size:10px }
+.priorite-moyen { background:#f29f2f; color:#fff; padding:2px 8px; border-radius:4px; font-size:10px }
+.priorite-faible { background:#888; color:#fff; padding:2px 8px; border-radius:4px; font-size:10px }
+.form-row-radio { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px }
+.form-row-radio label { display:block; padding:12px; border:2px solid #ddd; border-radius:10px; cursor:pointer }
+.form-row-radio label.yes { border-color:#2e7d32; background:#f1f8f3 }
+.form-row-radio label.no { border-color:#c53030; background:#fde8e8 }
+</style>
+
+<div class="page-header">
+    <div>
+        <h1>💰 Décisions de facturation</h1>
+        <p style="color:#666;font-size:12px;margin:4px 0 0">Workflow facturation — historique complet et recherche avancée.</p>
+    </div>
+    <div style="display:flex;gap:6px">
+        <a href="/workflow/historique" class="btn btn-outline btn-sm">📜 Historique global</a>
+        <a href="/dashboard" class="btn btn-outline btn-sm">← Dashboard</a>
+    </div>
+</div>
+
+<div class="tabs">
+    {% if can_decide %}
+    <a href="?tab=nouvelles{% if search %}&q={{ search }}{% endif %}" class="tab {% if tab == 'nouvelles' %}active{% endif %}">
+        🆕 Nouvelles décisions <span class="tab-badge">{{ counts.nouvelles }}</span>
+    </a>
+    <a href="?tab=avec_facture{% if search %}&q={{ search }}{% endif %}" class="tab {% if tab == 'avec_facture' %}active{% endif %}">
+        ✅ Décidées à facturer <span class="tab-badge">{{ counts.avec_facture }}</span>
+    </a>
+    <a href="?tab=sans_facture{% if search %}&q={{ search }}{% endif %}" class="tab {% if tab == 'sans_facture' %}active{% endif %}">
+        ❌ Décidées sans facture <span class="tab-badge">{{ counts.sans_facture }}</span>
+    </a>
+    <a href="?tab=tracking{% if search %}&q={{ search }}{% endif %}" class="tab {% if tab == 'tracking' %}active{% endif %}">
+        🚗 Facture tracking <span class="tab-badge">{{ counts.tracking }}</span>
+    </a>
+    <a href="?tab=pointage{% if search %}&q={{ search }}{% endif %}" class="tab {% if tab == 'pointage' %}active{% endif %}">
+        ⏱️ Facture pointage <span class="tab-badge">{{ counts.pointage }}</span>
+    </a>
+    {% endif %}
+    <a href="?tab=sous_contrat{% if search %}&q={{ search }}{% endif %}" class="tab {% if tab == 'sous_contrat' %}active{% endif %}" style="background:#e8f4fd;border-color:#1565c0">
+        📄 Clients sous contrat <span class="tab-badge" style="background:#1565c0">{{ counts.sous_contrat }}</span>
+    </a>
+</div>
+
+<form method="get" class="filter-bar">
+    <input type="hidden" name="tab" value="{{ tab }}">
+    <input type="text" name="q" value="{{ search }}" placeholder="🔍 Référence, client, description..." style="flex:1;min-width:200px">
+    <input type="date" name="date_from" value="{{ date_from }}" title="Date début">
+    <input type="date" name="date_to" value="{{ date_to }}" title="Date fin">
+    <button type="submit">Filtrer</button>
+    {% if search or date_from or date_to %}
+    <a href="?tab={{ tab }}" class="btn btn-sm" style="background:#888;color:#fff;text-decoration:none">✖ Effacer</a>
+    {% endif %}
+</form>
+
+{% if items %}
+    {% for it in items %}
+    <div class="dec-card {% if tab in ['nouvelles','tracking','pointage'] %}tab-nouvelles{% elif tab == 'avec_facture' %}tab-avec{% else %}tab-sans{% endif %}">
+        <div style="display:flex;justify-content:space-between;align-items:start;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+            <div style="flex:1;min-width:240px">
+                <strong style="color:#1A7A6D;font-size:13px">🛠️ {{ it.reference }} — {{ it.client_name }}</strong>
+                <div style="font-size:11px;color:#666;margin-top:3px">
+                    {{ it.type_info }} · <span class="priorite-{{ it.priorite }}">{{ it.priorite }}</span>
+                    {% if it.executed_by_name %} · Exécuté par <strong>{{ it.executed_by_name }}</strong>{% endif %}
+                    {% if it.executed_at %} · {{ it.executed_at[:16] }}{% endif %}
+                </div>
+            </div>
+            <div style="text-align:right">
+                {% if it.facturable == 1 %}
+                <div style="font-size:18px;font-weight:700;color:#2e7d32">{{ '{:,.0f}'.format(it.cost_amount or 0) }} XOF</div>
+                <div style="font-size:10px;color:#888">Décidé par {{ it.decided_by_name or '?' }} · {{ it.facturation_decided_at[:16] if it.facturation_decided_at else '' }}</div>
+                {% elif it.facturable == 0 %}
+                <span style="background:#fde8e8;color:#c53030;padding:4px 10px;border-radius:6px;font-weight:700">❌ Non facturable</span>
+                <div style="font-size:10px;color:#888;margin-top:3px">Décidé par {{ it.decided_by_name or '?' }} · {{ it.facturation_decided_at[:16] if it.facturation_decided_at else '' }}</div>
+                {% elif it.cost_amount %}
+                <div style="font-size:18px;font-weight:700;color:#5e35b1">💰 {{ '{:,.0f}'.format(it.cost_amount or 0) }} XOF</div>
+                <div style="font-size:10px;color:#5e35b1">Montant proposé par la RH</div>
+                {% endif %}
+            </div>
+        </div>
+        
+        {% if it.description %}
+        <div style="font-size:11px;color:#555;background:rgba(255,255,255,0.7);padding:6px;border-radius:5px;margin-bottom:6px">
+            <strong>📋 :</strong> {{ it.description }}
+        </div>
+        {% endif %}
+        {% if it.execution_notes %}
+        <div style="font-size:11px;color:#555;background:rgba(255,255,255,0.7);padding:6px;border-radius:5px;margin-bottom:6px">
+            <strong>🛠️ Exécution :</strong> {{ it.execution_notes }}
+        </div>
+        {% endif %}
+        {% if it.technicien_rapport %}
+        <div style="font-size:11px;color:#0d47a1;background:#e8f1fb;border-left:3px solid #1565c0;padding:6px;border-radius:5px;margin-bottom:6px">
+            <strong>🔧 Commentaire du technicien (clôture) :</strong> {{ it.technicien_rapport|replace('\n','<br>')|safe }}
+        </div>
+        {% endif %}
+        {% if it.facturation_motif %}
+        <div style="font-size:11px;color:#555;background:rgba(255,255,255,0.7);padding:6px;border-radius:5px;margin-bottom:6px">
+            <strong>📝 Motif :</strong> <span>{{ it.facturation_motif }}</span>
+            {% if can_decide and it.facturation_decided_at %}
+            <details style="margin-top:5px">
+                <summary style="cursor:pointer;color:#1565c0;font-weight:700">✏️ Modifier le commentaire</summary>
+                <form method="post" action="/field-reports/{{ it.id }}/edit-facturation-motif" style="margin-top:5px;display:flex;gap:5px;align-items:flex-start">
+                    <textarea name="motif" rows="2" required minlength="5" style="flex:1;padding:6px;border:1.5px solid #1565c0;border-radius:6px;font-size:11px">{{ it.facturation_motif }}</textarea>
+                    <button type="submit" class="btn btn-sm" style="background:#1565c0;color:#fff;font-size:10px;white-space:nowrap">💾 Enregistrer</button>
+                </form>
+            </details>
+            {% endif %}
+        </div>
+        {% endif %}
+        
+        {# v162 : statut « sous contrat » du client → tarification selon le contrat #}
+        {% if it.sous_contrat %}
+        <div style="background:#e8f4fd;border:1.5px solid #1565c0;border-radius:7px;padding:8px 10px;margin:8px 0;font-size:12px">
+            <strong style="color:#1565c0">📄 Client sous contrat</strong>
+            {% if it.contrat %}
+            <div style="margin-top:4px;color:#333;display:flex;flex-wrap:wrap;gap:10px">
+                {% if it.contrat.reference %}<span>Réf : <strong>{{ it.contrat.reference }}</strong></span>{% endif %}
+                {% if it.contrat.monthly_rate %}<span>Tarif contrat : <strong>{{ '{:,.0f}'.format(it.contrat.monthly_rate or 0) }} XOF</strong></span>{% endif %}
+                {% if it.contrat.start_date or it.contrat.end_date %}<span>Période : {{ it.contrat.start_date or '?' }} → {{ it.contrat.end_date or '?' }}</span>{% endif %}
+            </div>
+            <div style="font-size:11px;color:#1565c0;margin-top:4px">💡 Tarifez la facture <strong>selon le contrat</strong>. Le montant ci-dessous est pré-rempli au tarif du contrat (modifiable).</div>
+            {% else %}
+            <div style="font-size:11px;color:#1565c0;margin-top:3px">Ce client a un statut « sous contrat ». Vérifiez le tarif contractuel applicable.</div>
+            {% endif %}
+        </div>
+        {% else %}
+        <div style="background:#fff8e1;border:1px solid #f29f2f;border-radius:7px;padding:6px 10px;margin:8px 0;font-size:11px;color:#8a5a00">
+            ⚪ Client <strong>sans contrat</strong> — indiquez le montant à facturer.
+        </div>
+        {% endif %}
+
+        {% if tab in ['nouvelles','tracking','pointage'] %}
+        <form method="post" action="/field-reports/{{ it.id }}/decide-facturation" style="margin-top:8px;padding-top:8px;border-top:1px dashed #ccc">
+            <div class="form-row-radio">
+                <label class="yes">
+                    <input type="radio" name="facturable" value="1" required onchange="_decShowCost('{{ it.id }}', true)">
+                    <strong style="color:#2e7d32">✅ Facturable</strong>
+                </label>
+                <label class="no">
+                    <input type="radio" name="facturable" value="0" required onchange="_decShowCost('{{ it.id }}', false)">
+                    <strong style="color:#c53030">❌ Non facturable</strong>
+                </label>
+            </div>
+            <div id="cost_{{ it.id }}" style="display:none;margin-bottom:10px">
+                <label style="font-size:10px;color:#666;font-weight:600">📄 Statut du client *</label>
+                <select name="sous_contrat" id="sc_{{ it.id }}"
+                    data-rate="{{ it.contrat.monthly_rate|int if (it.contrat and it.contrat.monthly_rate) else 0 }}"
+                    onchange="_decContractPick('{{ it.id }}')"
+                    style="width:100%;padding:8px;border:2px solid #1565c0;border-radius:6px;font-weight:600;margin-bottom:8px">
+                    <option value="0" {% if not it.sous_contrat %}selected{% endif %}>⚪ Client sans contrat — j'indique le montant</option>
+                    <option value="1" {% if it.sous_contrat %}selected{% endif %}>📄 Client sous contrat — facturer selon le contrat</option>
+                </select>
+                <div id="montant_wrap_{{ it.id }}">
+                    <label style="font-size:10px;color:#666;font-weight:600">💰 Montant à facturer (XOF) *</label>
+                    <input id="cost_input_{{ it.id }}" type="number" name="cost_amount" step="1" min="1" placeholder="Ex: 50000"
+                        value="{% if it.cost_amount %}{{ it.cost_amount|int }}{% elif it.sous_contrat and it.contrat and it.contrat.monthly_rate %}{{ it.contrat.monthly_rate|int }}{% endif %}"
+                        style="width:100%;padding:8px;border:2px solid #1A7A6D;border-radius:6px;font-weight:700">
+                </div>
+                <div id="sc_hint_{{ it.id }}" style="font-size:10px;margin-top:3px;color:#1565c0">
+                    {% if it.type_info == 'rapport_heures' %}<span style="color:#5e35b1">⏱️ Montant déjà saisi par la RH — vous n'avez qu'à valider.</span>{% endif %}
+                </div>
+            </div>
+            <label style="font-size:10px;color:#666;font-weight:600">📝 Commentaire / Justification * (obligatoire)</label>
+            <textarea name="motif" rows="2" required minlength="5" 
+                placeholder="Justifiez votre décision (raison de facturation, garantie, geste commercial, contrat...)"
+                style="width:100%;padding:6px;border:2px solid #f29f2f;border-radius:5px;font-size:11px;margin-bottom:8px"></textarea>
+            <div style="display:flex;gap:6px;justify-content:flex-end">
+                <a href="/field-reports/{{ it.id }}" class="btn btn-outline btn-sm">📋 Détail</a>
+                <button type="submit" class="btn btn-sm" style="background:#f29f2f;color:#fff;font-weight:700">💰 Valider décision</button>
+            </div>
+        </form>
+        {% else %}
+        <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:8px;flex-wrap:wrap">
+            <a href="/field-reports/{{ it.id }}" class="btn btn-outline btn-sm">📋 Voir remontée</a>
+            {% if tab == 'sous_contrat' and it.fri_id %}
+            <a href="/recouvrement/facture/{{ it.fri_id }}/preview" class="btn btn-sm" style="background:#1565c0;color:#fff;font-weight:700">🧾 Éditer la facture</a>
+            {% endif %}
+        </div>
+        {% endif %}
+    </div>
+    {% endfor %}
+{% else %}
+<div style="background:#fff;padding:30px;border-radius:10px;text-align:center;color:#888">
+    <div style="font-size:40px;margin-bottom:10px">📭</div>
+    <p style="font-size:13px">Aucune décision pour cet onglet</p>
+</div>
+{% endif %}
+
+<script>
+function _decShowCost(id, show){
+    document.getElementById('cost_'+id).style.display = show ? 'block' : 'none';
+    var inp = document.getElementById('cost_input_'+id); if (inp) inp.required = show;
+    var sc = document.getElementById('sc_'+id); if (sc) sc.required = show;
+    if (show) _decContractPick(id); // appliquer l'état initial (verrou contrat) à l'ouverture
+}
+function _decContractPick(id){
+    var sc = document.getElementById('sc_'+id);
+    var inp = document.getElementById('cost_input_'+id);
+    var wrap = document.getElementById('montant_wrap_'+id);
+    var hint = document.getElementById('sc_hint_'+id);
+    if (!sc || !inp) return;
+    if (sc.value === '1'){
+        // v282 : sous contrat -> montant du contrat TOUJOURS visible et modifiable
+        var rate = parseInt(sc.getAttribute('data-rate') || '0', 10);
+        if (wrap) wrap.style.display = 'block';
+        inp.required = true;
+        if (rate > 0){
+            if (!inp.value || parseInt(inp.value, 10) === 0) inp.value = rate;
+            if (hint) hint.innerHTML = '\ud83d\udcc4 Montant repris du contrat : <strong>' + rate.toLocaleString('fr-FR') + ' XOF</strong> &mdash; pre-rempli, modifiable si besoin.';
+        } else {
+            if (hint) hint.innerHTML = '\u26a0\ufe0f Client sous contrat mais aucun tarif enregistre dans la fiche contrat. Saisissez le montant ci-dessus (ou renseignez le tarif dans Gestion des contrats).';
+        }
+    } else {
+        // Sans contrat : saisie manuelle (le montant peut deja etre pre-rempli, ex. recharge vehicule)
+        if (wrap) wrap.style.display = 'block';
+        inp.required = true;
+        if (hint){
+            if (inp.value && parseInt(inp.value, 10) > 0){
+                hint.innerHTML = '\ud83d\udcb0 Montant pre-rempli &mdash; modifiable si besoin.';
+            } else {
+                hint.innerHTML = '\u26aa Indiquez le montant a facturer.';
+            }
+        }
+    }
+}
+</script>
+{% endblock %}

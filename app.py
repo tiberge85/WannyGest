@@ -3499,7 +3499,7 @@ except Exception as _e: print(f"[v161-Permissions] Err : {_e}", flush=True)
 try:
     from models import get_db as _gdb_v161v
     _v161v = _gdb_v161v()
-    for _col in ["recharge_due TEXT", "facture_generated_for TEXT"]:
+    for _col in ["recharge_due TEXT", "facture_generated_for TEXT", "recharge_montant REAL DEFAULT 0"]:
         try: _v161v.execute(f"ALTER TABLE tracking_vehicles ADD COLUMN {_col}")
         except: pass
     _v161v.commit(); _v161v.close()
@@ -29487,12 +29487,23 @@ def _sync_vehicles_recharge():
             # (2) facture mensuelle de recharge à partir du 20 (1 par véhicule et par mois)
             if gen_mensuel:
                 ref = f"VEHREC-{v['id']}-{periode}"
-                if not conn.execute("SELECT id FROM field_reports WHERE reference=?", (ref,)).fetchone():
+                _rmont = 0.0
+                try: _rmont = float(v.get('recharge_montant') or 0)
+                except Exception: _rmont = 0.0
+                _desc = f"Recharge internet {now.strftime('%m/%Y')} — véhicule {v.get('immatriculation','')}" + ("" if _rmont > 0 else " (montant à saisir)")
+                _ex = conn.execute("SELECT id, cost_amount FROM field_reports WHERE reference=?", (ref,)).fetchone()
+                if not _ex:
                     conn.execute("""INSERT INTO field_reports
-                        (reference, client_name, type_info, description, date_constat, statut, executed_at, facturable, created_at, updated_at)
-                        VALUES (?,?, 'recharge_vehicule', ?, ?, 'executee', datetime('now'), NULL, datetime('now'), datetime('now'))""",
+                        (reference, client_name, type_info, description, date_constat, statut, executed_at, facturable, cost_amount, created_at, updated_at)
+                        VALUES (?,?, 'recharge_vehicule', ?, ?, 'executee', datetime('now'), NULL, ?, datetime('now'), datetime('now'))""",
                         (ref, v.get('proprietaire') or v.get('immatriculation') or 'Véhicule',
-                         f"Recharge internet {now.strftime('%m/%Y')} — véhicule {v.get('immatriculation','')} (montant à saisir)", today))
+                         _desc, today, (_rmont if _rmont > 0 else None)))
+                elif _rmont > 0 and not (_ex['cost_amount'] or 0):
+                    # v283b : la facture du mois existe déjà sans montant → la compléter avec le tarif du véhicule
+                    try:
+                        conn.execute("UPDATE field_reports SET cost_amount=?, description=? WHERE id=? AND facturable IS NULL",
+                                     (_rmont, _desc, _ex['id']))
+                    except Exception: pass
         conn.commit()
     except Exception as _e: print(f"[v161-vehsync] {_e}", flush=True)
     finally:
@@ -29519,8 +29530,8 @@ def tracking_vehicule_add():
     conn = _gdb()
     conn.execute("""INSERT INTO tracking_vehicles (immatriculation, marque, modele, type, couleur, annee,
         proprietaire, tel_proprietaire, gps_device_id, gps_brand, gps_model, gps_sim, gps_imei,
-        installation_date, installation_tech, notes, recharge_due, created_by)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        installation_date, installation_tech, notes, recharge_due, recharge_montant, created_by)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (request.form.get('immatriculation',''), request.form.get('marque',''),
          request.form.get('modele',''), request.form.get('type','voiture'),
          request.form.get('couleur',''), request.form.get('annee',''),
@@ -29529,7 +29540,7 @@ def tracking_vehicule_add():
          request.form.get('gps_model',''), request.form.get('gps_sim',''),
          request.form.get('gps_imei',''), request.form.get('installation_date',''),
          request.form.get('installation_tech',''), request.form.get('notes',''),
-         request.form.get('recharge_due',''), session['user_id']))
+         request.form.get('recharge_due',''), float(request.form.get('recharge_montant',0) or 0), session['user_id']))
     conn.commit(); conn.close()
     flash("Véhicule ajouté","success"); return redirect('/tracking/vehicules')
 
@@ -29549,6 +29560,9 @@ def tracking_vehicule_edit(vid):
         # v161 : recharge_due modifiable aussi
         try: conn.execute("UPDATE tracking_vehicles SET recharge_due=? WHERE id=?", (request.form.get('recharge_due', ''), vid))
         except: pass
+        # v283b : tarif de recharge mensuel du véhicule
+        try: conn.execute("UPDATE tracking_vehicles SET recharge_montant=? WHERE id=?", (float(request.form.get('recharge_montant', 0) or 0), vid))
+        except Exception: pass
         conn.commit(); conn.close()
         flash("Véhicule modifié","success"); return redirect('/tracking/vehicules')
     conn.close()

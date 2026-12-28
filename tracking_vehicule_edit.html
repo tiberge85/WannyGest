@@ -35,6 +35,9 @@
         <label style="color:#b8561f;font-weight:700">📶 Recharge internet avant le (date limite)</label>
         <input type="date" name="recharge_due" value="{{ vehicle.recharge_due or '' }}">
         <small style="color:#888;font-size:10px">Passé ce délai → INACTIF + facture dans « facturation à décider ».</small>
+        <label style="color:#b8561f;font-weight:700;margin-top:8px;display:block">💰 Montant recharge mensuel (XOF)</label>
+        <input type="number" name="recharge_montant" step="1" min="0" value="{{ vehicle.recharge_montant|int if vehicle.recharge_montant else '' }}" placeholder="Ex: 15000">
+        <small style="color:#888;font-size:10px">Ce montant est pré-rempli automatiquement sur la facture mensuelle de recharge.</small>
     </div>
     <div class="form-group"><label>Notes</label><textarea name="notes" rows="2" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:7px;font-size:12px">{{ vehicle.notes or '' }}</textarea></div>
     <div style="display:flex;gap:8px;margin-top:12px"><a href="/tracking/vehicules" class="btn btn-outline">Annuler</a><button type="submit" class="btn btn-primary" style="flex:1">💾 Sauvegarder</button></div>
