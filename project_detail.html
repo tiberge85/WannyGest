@@ -130,6 +130,37 @@
             <button type="submit" class="btn btn-primary">🛠️ Transmettre au centre technique</button>
         </form>
 
+    {% elif project.status == 'execution_gros_oeuvre' %}
+        <p style="font-size:13px;color:#555">🏗️ <strong>Le centre technique</strong> réalise les travaux de <strong>gros œuvre</strong> (étape 1/2 de la phase technique).</p>
+        <form method="post" action="/projects/{{ project.id }}/advance" style="margin-top:8px">
+            <input type="hidden" name="to_status" value="prep_appareillage">
+            <input type="text" name="comment" placeholder="Commentaire (optionnel)" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:7px;margin-bottom:8px">
+            <button type="submit" class="btn btn-primary">📦 Gros œuvre terminé — Notifier Achat &amp; appro (matériel appareillage)</button>
+        </form>
+
+    {% elif project.status == 'prep_appareillage' %}
+        <p style="font-size:13px;color:#555">📦 <strong>Achat et approvisionnement</strong> prépare et met à disposition le matériel d'<strong>appareillage</strong> (étape 2/2).</p>
+        <form method="post" action="/projects/{{ project.id }}/advance" style="margin-top:8px">
+            <input type="hidden" name="to_status" value="planif_appareillage">
+            <input type="text" name="comment" placeholder="Commentaire (optionnel)" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:7px;margin-bottom:8px">
+            <button type="submit" class="btn btn-primary">✅ Matériel d'appareillage prêt — Transmettre au coordinateur</button>
+        </form>
+
+    {% elif project.status == 'planif_appareillage' %}
+        <p style="font-size:13px;color:#555">📅 <strong>Le coordinateur</strong> planifie l'intervention d'appareillage et transmet au centre technique.</p>
+        <form method="post" action="/projects/{{ project.id }}/advance" style="margin-top:8px">
+            <input type="hidden" name="to_status" value="execution_appareillage">
+            <input type="text" name="comment" placeholder="Instructions techniques (optionnel)" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:7px;margin-bottom:8px">
+            <button type="submit" class="btn btn-primary">🛠️ Transmettre au centre technique (appareillage)</button>
+        </form>
+
+    {% elif project.status == 'execution_appareillage' %}
+        <p style="font-size:13px;color:#555">⚙️ <strong>Le centre technique</strong> réalise les travaux d'<strong>appareillage</strong> (étape 2/2). Le gros œuvre est déjà terminé.</p>
+        <form method="post" action="/projects/{{ project.id }}/advance" style="margin-top:8px">
+            <input type="hidden" name="to_status" value="travaux_fin">
+            <button type="submit" class="btn btn-primary">🏁 Appareillage terminé — Passer au contrôle qualité</button>
+        </form>
+
     {% elif project.status == 'execution' %}
         <p style="font-size:13px;color:#555">🔧 <strong>Le centre technique</strong> exécute les travaux. Les techniciens ajoutent leurs rapports avec photos.</p>
         <div style="background:#fff3e0;padding:10px;border-radius:6px;font-size:12px;color:#b8561f">

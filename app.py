@@ -27118,8 +27118,10 @@ def field_report_decide_facturation(rid):
                     _ctr = conn.execute("""SELECT monthly_rate FROM contracts
                         WHERE client_id=? AND COALESCE(status,'actif') NOT IN ('resilie','expire','annule','termine')
                         ORDER BY id DESC LIMIT 1""", (cid_lookup,)).fetchone()
-                    if _ctr and float(_ctr['monthly_rate'] or 0) > 0:
-                        cost = float(_ctr['monthly_rate'])  # coût imposé par le contrat
+                    if _ctr and float(_ctr['monthly_rate'] or 0) > 0 and cost <= 0:
+                        # v282 : le montant du contrat est pré-rempli et visible dans le formulaire ;
+                        # on ne force le tarif du contrat que si le DG a laissé le champ vide.
+                        cost = float(_ctr['monthly_rate'])
                 except Exception as _e:
                     print(f"decision contrat cost: {_e}")
 
