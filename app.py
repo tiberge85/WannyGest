@@ -26916,6 +26916,43 @@ def field_report_execute(rid):
 
 # v143 : Page dédiée pour les décisions de facturation (DG/RH)
 # v162 : ouverte aussi à l'agent recouvreur (facture_edit) pour l'onglet « Clients sous contrat »
+def _decision_resolve_client(conn, name):
+    """v283 : retrouve l'id + statut d'un client à partir d'un nom libre (propriétaire de véhicule,
+    nom sur une remontée...), de façon robuste : insensible à la casse, aux accents, aux espaces,
+    en retirant la civilité (M., Mme, Monsieur...) et par correspondance de MOTS (sous-ensemble).
+    Retourne (client_id, client_status) ou (None, None)."""
+    import unicodedata as _u, re as _re
+    def _civ(s):
+        s = (s or '').strip()
+        s = _re.sub(r'^(m\.?|mr\.?|mme\.?|mlle\.?|monsieur|madame|mademoiselle|sté|societe|société|ste|ets|entreprise|sarl|sa)\s+', '', s, flags=_re.I)
+        return s.strip()
+    def _n(s):
+        s = _civ(s).lower()
+        s = ''.join(c for c in _u.normalize('NFD', s) if _u.category(c) != 'Mn')
+        return ' '.join(_re.sub(r'[^a-z0-9 ]', ' ', s).split())
+    target = _n(name)
+    if not target or len(target) < 2:
+        return None, None
+    tset = set(target.split())
+    best = None
+    try:
+        rows = conn.execute("SELECT id, name, client_status FROM clients WHERE COALESCE(name,'')!=''").fetchall()
+    except Exception:
+        return None, None
+    for r in rows:
+        cn = _n(r['name'])
+        if not cn:
+            continue
+        if cn == target:
+            return r['id'], r['client_status']
+        cset = set(cn.split())
+        # correspondance par mots : l'un est un sous-ensemble de l'autre (et au moins un mot de ≥3 lettres)
+        if tset and cset and (tset <= cset or cset <= tset) and any(len(w) >= 3 for w in (tset & cset)):
+            if best is None:
+                best = (r['id'], r['client_status'])
+    return best if best else (None, None)
+
+
 @app.route('/decisions/facturation')
 @permission_required_any('facturation_decision', 'facture_edit', 'admin')
 def decisions_facturation():
@@ -27019,13 +27056,13 @@ def decisions_facturation():
         it['contrat'] = None
         cid = it.get('client_id')
         cstatut = it.get('client_status')
-        # Résoudre le client par nom (insensible casse/espaces) si pas d'id lié
+        # v283 : résolution robuste du client par nom (accents, civilité, par mots) si pas d'id lié
         if not cid and it.get('client_name'):
-            crow = conn.execute(
-                "SELECT id, client_status FROM clients WHERE LOWER(TRIM(name))=LOWER(TRIM(?)) LIMIT 1",
-                (it['client_name'],)).fetchone()
-            if crow:
-                cid = crow['id']; cstatut = crow['client_status']
+            _rid, _rst = _decision_resolve_client(conn, it['client_name'])
+            if _rid:
+                cid = _rid
+                if _rst is not None:
+                    cstatut = _rst
         if cid:
             try:
                 ctr = conn.execute("""SELECT reference, monthly_rate, start_date, end_date,
@@ -27111,8 +27148,8 @@ def field_report_decide_facturation(rid):
         if is_sous_contrat:
             cid_lookup = r['client_id']
             if not cid_lookup and r['client_name']:
-                _cr = conn.execute("SELECT id FROM clients WHERE name=? LIMIT 1", (r['client_name'],)).fetchone()
-                cid_lookup = _cr['id'] if _cr else None
+                _rid, _ = _decision_resolve_client(conn, r['client_name'])  # v283 : résolution robuste
+                cid_lookup = _rid
             if cid_lookup:
                 try:
                     _ctr = conn.execute("""SELECT monthly_rate FROM contracts
