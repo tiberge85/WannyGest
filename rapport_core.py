@@ -2820,9 +2820,25 @@ def generate_devis_pdf(devis_data, output_path, logo_path=None, doc_params=None)
         canv.setDash()
         canv.restoreState()
     
+    # v289 : AUTO-AJUSTEMENT 1 page — _fit (1.0 = normal ; <1 = compacté) piloté par un retry.
+    try:
+        _fit = float(devis_data.get('_fit_scale') or 1.0)
+    except Exception:
+        _fit = 1.0
+    _fit = max(0.5, min(1.0, _fit))
+    _top_m = 8 if _fit >= 0.95 else (6 if _fit >= 0.8 else 5)
+    _bot_m = 20 if _fit >= 0.95 else (12 if _fit >= 0.8 else (8 if _fit >= 0.65 else 6))
+    # tailles des lignes d'articles (réduites quand on compacte)
+    _item_fs = max(5.0, 9.0 * _fit)
+    _item_tbl_fs = max(5.0, 8.5 * _fit)
+    _item_pad = max(0.5, 2.0 * _fit)
+    s_item_desc = ParagraphStyle('idesc', fontSize=_item_fs, leading=_item_fs * 1.25)
+    s_item_c = ParagraphStyle('icc', fontSize=_item_fs, alignment=TA_CENTER)
+    s_item_r = ParagraphStyle('icr', fontSize=_item_fs, alignment=TA_RIGHT)
+
     doc = SimpleDocTemplate(output_path, pagesize=A4,
-        leftMargin=15*mm, rightMargin=15*mm, topMargin=8*mm, bottomMargin=20*mm)
-    
+        leftMargin=15*mm, rightMargin=15*mm, topMargin=_top_m*mm, bottomMargin=_bot_m*mm)
+
     story = []
     
     # Styles
@@ -3042,12 +3058,12 @@ def generate_devis_pdf(devis_data, output_path, logo_path=None, doc_params=None)
         montant = qty * prix - rem
         
         table_data.append([
-            Paragraph(str(item.get('num', idx)), s_center),
-            Paragraph(full_desc, ParagraphStyle('desc', fontSize=9, leading=12)),
-            Paragraph(str(qty), s_center),
-            Paragraph(fmt(prix), s_right),
-            Paragraph(fmt(rem) if rem else '', s_right),
-            Paragraph(fmt(montant), s_right),
+            Paragraph(str(item.get('num', idx)), s_item_c),
+            Paragraph(full_desc, s_item_desc),
+            Paragraph(str(qty), s_item_c),
+            Paragraph(fmt(prix), s_item_r),
+            Paragraph(fmt(rem) if rem else '', s_item_r),
+            Paragraph(fmt(montant), s_item_r),
         ])
     
     col_widths = [10*mm, 82*mm, 14*mm, 26*mm, 20*mm, 28*mm]
@@ -3055,14 +3071,14 @@ def generate_devis_pdf(devis_data, output_path, logo_path=None, doc_params=None)
     t.setStyle(TableStyle([
         ('BACKGROUND', (0, 0), (-1, 0), header_color),
         ('TEXTCOLOR', (0, 0), (-1, 0), white),
-        ('FONTSIZE', (0, 0), (-1, -1), 8.5),
+        ('FONTSIZE', (0, 0), (-1, -1), _item_tbl_fs),
         ('LINEBELOW', (0, 0), (-1, 0), 1, header_color),
         ('LINEABOVE', (0, 1), (-1, -1), 0.25, HexColor('#eeeeee')),
         ('VALIGN', (0, 0), (-1, -1), 'TOP'),
         ('TOPPADDING', (0, 0), (-1, 0), 4),
         ('BOTTOMPADDING', (0, 0), (-1, 0), 4),
-        ('TOPPADDING', (0, 1), (-1, -1), 2),
-        ('BOTTOMPADDING', (0, 1), (-1, -1), 2),
+        ('TOPPADDING', (0, 1), (-1, -1), _item_pad),
+        ('BOTTOMPADDING', (0, 1), (-1, -1), _item_pad),
         ('ROWBACKGROUNDS', (0, 1), (-1, -1), [white, ROW_BG]),
         ('LEFTPADDING', (0,0), (-1,-1), 5),
         ('RIGHTPADDING', (0,0), (-1,-1), 5),
@@ -3314,6 +3330,21 @@ def generate_devis_pdf(devis_data, output_path, logo_path=None, doc_params=None)
         canv.restoreState()
     
     doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+
+    # v289 : si le document dépasse 1 page, on le régénère en plus compact (proforma/devis 1 page).
+    if _fit > 0.5:
+        try:
+            with open(output_path, 'rb') as _f:
+                _bytes = _f.read()
+            import re as _re_pg
+            _npages = len(_re_pg.findall(rb'/Type\s*/Page(?![s])', _bytes))
+            if _npages > 1:
+                _next = {1.0: 0.85, 0.85: 0.72, 0.72: 0.6, 0.6: 0.5}.get(round(_fit, 2), 0.5)
+                if _next < _fit:
+                    _dd = dict(devis_data); _dd['_fit_scale'] = _next
+                    return generate_devis_pdf(_dd, output_path, logo_path=logo_path, doc_params=doc_params)
+        except Exception as _fe:
+            print(f"[generate_devis_pdf] auto-fit error: {_fe}", flush=True)
     return output_path
 
 
