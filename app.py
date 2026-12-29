@@ -10620,17 +10620,25 @@ def comptabilite_page():
                           'total': sum((i['amount'] or 0) for i in v)} for k, v in _groups.items()]
 
     # v162 : caisses disponibles pour créditer une facture encaissée
+    # v284 : + comptes BANCAIRES (virement immédiat / remise de chèque créditée à J+3 ouvrés)
+    caisses_list = []; banques_list = []
     try:
         _cz = _gdb()
         caisses_list = [dict(r) for r in _cz.execute(
             "SELECT id, name FROM caisses WHERE COALESCE(is_active,1)=1 ORDER BY name").fetchall()]
+        try:
+            banques_list = [dict(r) for r in _cz.execute(
+                "SELECT id, nom, banque FROM tresorerie_comptes_bancaires WHERE COALESCE(is_active,1)=1 ORDER BY nom").fetchall()]
+        except Exception:
+            banques_list = []
         _cz.close()
     except Exception:
         caisses_list = []
     return render_template('comptabilite.html', page='comptabilite', tab=tab,
                           invoices=invoices, factures_groupees=factures_groupees,
                           inv_stats=inv_stats, chart=chart_data, recent_devis=recent_devis,
-                          caisses=caisses_list)
+                          caisses=caisses_list, banques=banques_list,
+                          today=datetime.now().strftime('%Y-%m-%d'))
 
 
 @app.route('/comptabilite/factures')
@@ -10835,12 +10843,18 @@ def _ensure_invoice_partial(conn):
 def comptabilite_facture_encaisser(fid):
     """v162 : crédite la caisse choisie. v243 : gère les PAIEMENTS PARTIELS (montant saisi,
     suivi du montant payé cumulé et du solde, statut « partiel » tant que la facture n'est pas soldée)."""
-    caisse_id_str = (request.form.get('caisse_id', '') or '').strip()
-    if not caisse_id_str.isdigit():
-        flash("⚠️ Choisissez la caisse à créditer pour encaisser la facture.", "error")
-        return redirect('/comptabilite?tab=all')
-    caisse_id = int(caisse_id_str)
+    # v284 : destination unifiée "caisse:ID" / "banque:ID" (compat : ancien champ caisse_id)
+    dest = (request.form.get('destination', '') or '').strip()
+    if not dest:
+        _cid = (request.form.get('caisse_id', '') or '').strip()
+        if _cid.isdigit():
+            dest = 'caisse:' + _cid
     conn = _gdb(); _ensure_invoice_partial(conn)
+    caisse_id, caisse_name, banque_id, banque_name = _resoudre_destination_versement(conn, dest)
+    if not caisse_id and not banque_id:
+        conn.close()
+        flash("⚠️ Choisissez le compte (caisse ou banque) à créditer pour encaisser la facture.", "error")
+        return redirect('/comptabilite?tab=all')
     inv = conn.execute("SELECT * FROM invoices WHERE id=?", (fid,)).fetchone()
     if not inv:
         conn.close(); flash("Facture introuvable", "error"); return redirect('/comptabilite?tab=all')
@@ -10861,40 +10875,69 @@ def comptabilite_facture_encaisser(fid):
     if montant > solde:
         montant = solde
     ref = inv.get('reference') or f"FAC{fid}"
-    caisse = conn.execute("SELECT name FROM caisses WHERE id=?", (caisse_id,)).fetchone()
-    caisse_name = caisse['name'] if caisse else f"#{caisse_id}"
     new_paye = deja + montant
     is_full = new_paye >= total - 0.5
     partiel_txt = '' if is_full else ' (paiement partiel)'
     reste = max(0.0, total - new_paye)
-    # 1. Crédit de la caisse du MONTANT ENCAISSÉ (pas forcément le total)
+    user = get_user_by_id(session['user_id'])
+    uname = user['full_name'] if user else '?'
+    dest_label = caisse_name or banque_name or ''
+    _desc = f"Encaissement facture {ref}{partiel_txt} — {inv.get('client_name','')}"
+    if not is_full:
+        _desc += f" · reste {reste:,.0f} XOF".replace(',', ' ')
+    diff_j3 = False; date_dispo = None
     try:
-        _desc = f"Encaissement facture {ref}{partiel_txt} — {inv.get('client_name','')}"
-        if not is_full:
-            _desc += f" · reste {reste:,.0f} XOF".replace(',', ' ')
-        conn.execute("""INSERT INTO caisse_operations
-            (caisse_id, type, amount, description, reference, created_by, created_at)
-            VALUES (?,'entree',?,?,?,?,datetime('now'))""",
-            (caisse_id, montant, _desc, f"PAY-{ref}", session['user_id']))
-        try:
-            _sync_caisse_op_to_journal(conn, 'entree', datetime.now().strftime('%Y-%m-%d'),
-                montant, f"Encaissement facture {ref}{partiel_txt} ({inv.get('client_name','')})",
-                f"PAY-{ref}", session['user_id'], caisse_id=caisse_id)
-        except Exception as _e: print(f"[v162-encaisser] journal err : {_e}", flush=True)
+        if caisse_id:
+            # 1a. Crédit CAISSE immédiat
+            conn.execute("""INSERT INTO caisse_operations
+                (caisse_id, type, amount, description, reference, created_by, created_at)
+                VALUES (?,'entree',?,?,?,?,datetime('now'))""",
+                (caisse_id, montant, _desc, f"PAY-{ref}", session['user_id']))
+            try:
+                _sync_caisse_op_to_journal(conn, 'entree', datetime.now().strftime('%Y-%m-%d'),
+                    montant, f"Encaissement facture {ref}{partiel_txt} ({inv.get('client_name','')})",
+                    f"PAY-{ref}", session['user_id'], caisse_id=caisse_id)
+            except Exception as _e: print(f"[v162-encaisser] journal err : {_e}", flush=True)
+        else:
+            # 1b. BANQUE : virement (crédit immédiat) ou remise de chèque (crédit à J+3 ouvrés)
+            mode_b = (request.form.get('mode_banque', 'virement') or 'virement').strip()
+            if mode_b == 'remise':
+                date_dep = (request.form.get('date_remise', '') or datetime.now().strftime('%Y-%m-%d'))[:10]
+                date_dispo = _add_business_days(date_dep, 3)
+                statut = 'en_attente'; type_op = 'remise'; mode_lbl = 'cheque'; diff_j3 = True
+            else:
+                date_dep = datetime.now().strftime('%Y-%m-%d')
+                date_dispo = date_dep
+                statut = 'verse'; type_op = 'versement'; mode_lbl = 'virement'
+            # Enregistrement dans le registre Remises & versements (pour le suivi + crédit différé)
+            cur = conn.execute("""INSERT INTO recouvrement_versements
+                (agent_id, agent_name, montant, mode, caisse_id, caisse_name, banque_id, banque_name,
+                 bordereau_number, bordereau_file, date_versement, notes, type_operation,
+                 date_disponibilite, statut, created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, datetime('now'))""",
+                (session['user_id'], uname, montant, mode_lbl, None, None, banque_id, banque_name,
+                 '', '', date_dep, _desc, type_op, date_dispo, statut))
+            if type_op == 'versement':
+                # virement reçu → crédit bancaire IMMÉDIAT
+                try:
+                    vrow = dict(conn.execute("SELECT * FROM recouvrement_versements WHERE id=?", (cur.lastrowid,)).fetchone())
+                    _crediter_versement(conn, vrow)
+                except Exception as _e: print(f"[v284-encaisser] credit banque err : {_e}", flush=True)
     except Exception as _e:
-        conn.close(); flash(f"Erreur crédit caisse : {_e}", "error"); return redirect('/comptabilite?tab=all')
+        conn.close(); flash(f"Erreur crédit compte : {_e}", "error"); return redirect('/comptabilite?tab=all')
     # 2. Mise à jour du montant payé + statut (payee si soldée, sinon partiel)
     new_status = 'payee' if is_full else 'partiel'
     now_iso = datetime.now().isoformat()
     conn.execute("UPDATE invoices SET montant_paye=?, status=?, paid_at=? WHERE id=?",
                  (new_paye, new_status, (now_iso if is_full else inv.get('paid_at')), fid))
     conn.commit(); conn.close()
-    user = get_user_by_id(session['user_id'])
-    log_activity(session['user_id'], user['full_name'] if user else '?', 'Facture',
-        f"Facture {ref}{partiel_txt} : +{montant:,.0f} XOF → {caisse_name}" + ("" if is_full else f" (reste {reste:,.0f})"),
+    log_activity(session['user_id'], uname, 'Facture',
+        f"Facture {ref}{partiel_txt} : +{montant:,.0f} XOF → {dest_label}" + ("" if is_full else f" (reste {reste:,.0f})"),
         request.remote_addr)
-    if is_full:
-        flash(f"✅ Facture {ref} soldée — {caisse_name} créditée de {montant:,.0f} XOF".replace(',', ' '), "success")
+    if diff_j3:
+        flash((f"📝 Remise de chèque enregistrée sur {ref} : {montant:,.0f} XOF — « {dest_label} » sera crédité le {date_dispo} (J+3 ouvrés). Visible dans « Remises & versements ».").replace(',', ' '), "success")
+    elif is_full:
+        flash(f"✅ Facture {ref} soldée — « {dest_label} » crédité de {montant:,.0f} XOF".replace(',', ' '), "success")
     else:
         flash(f"💰 Paiement partiel enregistré sur {ref} : {montant:,.0f} XOF encaissés, reste {reste:,.0f} XOF à payer.".replace(',', ' '), "success")
     return redirect('/comptabilite?tab=all')
@@ -11166,7 +11209,16 @@ def invoice_view(fid):
     if not inv: flash("Facture non trouvée","error"); return redirect(url_for('comptabilite_page'))
     inv = dict(inv)
     inv['items'] = json.loads(inv.get('items_json','[]') or '[]')
-    return render_template('invoice_view.html', page='comptabilite', inv=inv, inv_items=inv['items'])
+    # v284 : signature enregistrée de l'utilisateur (comptable) → réutilisable sur chaque facture
+    _usig = None
+    try:
+        _sc = _gdb()
+        _sr = _sc.execute("SELECT signature_data FROM user_signatures WHERE user_id=?", (session.get('user_id'),)).fetchone()
+        _sc.close()
+        if _sr: _usig = _sr['signature_data']
+    except Exception:
+        _usig = None
+    return render_template('invoice_view.html', page='comptabilite', inv=inv, inv_items=inv['items'], user_signature=_usig)
 
 
 @app.route('/comptabilite/facture/<int:fid>/sign', methods=['POST'])

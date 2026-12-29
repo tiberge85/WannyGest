@@ -114,10 +114,16 @@
             </div>
         </div>
         <canvas id="sigCanvas" width="460" height="160" style="border:2px dashed #1A7A6D;border-radius:8px;background:#fff;touch-action:none;cursor:crosshair;max-width:100%"></canvas>
-        <div style="display:flex;gap:8px;margin-top:10px">
+        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
             <button type="button" class="btn btn-sm btn-outline" onclick="clearSig()">🧹 Effacer</button>
             <button type="button" class="btn btn-sm" style="background:#2e7d32;color:#fff" onclick="saveSig()">💾 Enregistrer la signature</button>
+            {% if user_signature %}
+            <button type="button" class="btn btn-sm" style="background:#1565c0;color:#fff" onclick="useSavedSig()">📥 Utiliser ma signature enregistrée</button>
+            {% else %}
+            <a href="/my/signature" target="_blank" class="btn btn-sm" style="background:#f29f2f;color:#fff;text-decoration:none">🖊️ Enregistrer ma signature (pour la réutiliser)</a>
+            {% endif %}
         </div>
+        {% if user_signature %}<div style="font-size:11px;color:#1565c0;margin-top:5px">💡 Signez d'un clic avec votre signature enregistrée, sans redessiner à chaque facture.</div>{% endif %}
         {% endif %}
     </div>
     
@@ -166,9 +172,7 @@
         hasDrawn = false;
     };
     
-    window.saveSig = function() {
-        if (!hasDrawn) { alert('Veuillez dessiner une signature.'); return; }
-        var dataUrl = canvas.toDataURL('image/png');
+    function _postSig(dataUrl) {
         var fd = new FormData();
         fd.append('signature_data', dataUrl);
         fd.append('signed_by', document.getElementById('sigBy').value || '');
@@ -180,7 +184,16 @@
                 else { alert('❌ ' + (d.error || 'Erreur')); }
             })
             .catch(function(e) { alert('❌ Erreur réseau: ' + e); });
+    }
+    window.saveSig = function() {
+        if (!hasDrawn) { alert('Veuillez dessiner une signature.'); return; }
+        _postSig(canvas.toDataURL('image/png'));
     };
+    {% if user_signature %}
+    window.useSavedSig = function() {
+        _postSig({{ user_signature|tojson }});
+    };
+    {% endif %}
 })();
 </script>
 {% endif %}

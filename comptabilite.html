@@ -127,13 +127,21 @@ new Chart(document.getElementById('expenseChart'),{type:'doughnut',data:{
                     {% if it.status == 'a_envoyer' %}<a href="/comptabilite/status/{{ it.id }}/envoyee" class="btn btn-primary btn-sm">📧 Envoyée</a>{% endif %}
                     {% if it.status == 'envoyee' %}<a href="/comptabilite/status/{{ it.id }}/en_attente_paiement" class="btn btn-sm" style="background:#f57f17;color:#fff">⏳ Attente</a>{% endif %}
                     {% if it.status in ('a_envoyer','envoyee','en_attente_paiement','partiel') %}
-                    <form method="post" action="/comptabilite/facture/{{ it.id }}/encaisser" style="display:inline-flex;gap:3px;align-items:center;flex-wrap:wrap" onsubmit="return confirm('Enregistrer cet encaissement et créditer la caisse sélectionnée ?');">
+                    <form method="post" action="/comptabilite/facture/{{ it.id }}/encaisser" style="display:inline-flex;gap:3px;align-items:center;flex-wrap:wrap" onsubmit="return confirm('Enregistrer cet encaissement ?');">
                         <input type="number" name="montant" step="1" min="1" value="{{ (it.solde if it.status == 'partiel' else it.amount)|int }}" title="Montant encaissé (modifiable pour un paiement partiel)" style="width:92px;padding:4px 6px;border:1.5px solid #e65100;border-radius:4px;font-size:11px" placeholder="Montant">
-                        <select name="caisse_id" required title="Caisse à créditer" style="padding:4px 6px;border:1.5px solid #2e7d32;border-radius:4px;font-size:11px">
-                            <option value="">💵 Caisse…</option>
-                            {% for c in caisses %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
+                        <select name="destination" id="dest_{{ it.id }}" required onchange="encDest('{{ it.id }}')" title="Compte à créditer (caisse ou banque)" style="padding:4px 6px;border:1.5px solid #2e7d32;border-radius:4px;font-size:11px">
+                            <option value="">Compte…</option>
+                            {% if caisses %}<optgroup label="💵 Caisses">{% for c in caisses %}<option value="caisse:{{ c.id }}">{{ c.name }}</option>{% endfor %}</optgroup>{% endif %}
+                            {% if banques %}<optgroup label="🏦 Banques">{% for b in banques %}<option value="banque:{{ b.id }}">{{ b.nom }}{% if b.banque %} ({{ b.banque }}){% endif %}</option>{% endfor %}</optgroup>{% endif %}
                         </select>
-                        <button type="submit" class="btn btn-sm" style="background:#2e7d32;color:#fff" title="Encaisser le montant saisi (total ou partiel) + créditer la caisse">💵 Encaisser</button>
+                        <span id="bankmode_{{ it.id }}" style="display:none;gap:3px;align-items:center">
+                            <select name="mode_banque" onchange="encMode('{{ it.id }}')" title="Virement reçu (immédiat) ou remise de chèque (créditée à J+3 ouvrés)" style="padding:4px 6px;border:1.5px solid #1565c0;border-radius:4px;font-size:11px">
+                                <option value="virement">🏦 Virement (immédiat)</option>
+                                <option value="remise">📝 Remise chèque (J+3)</option>
+                            </select>
+                            <input type="date" name="date_remise" id="dremise_{{ it.id }}" value="{{ today }}" title="Date de dépôt du chèque à la banque" style="display:none;padding:4px;border:1.5px solid #1565c0;border-radius:4px;font-size:11px">
+                        </span>
+                        <button type="submit" class="btn btn-sm" style="background:#2e7d32;color:#fff" title="Encaisser le montant saisi (total ou partiel) + créditer le compte">💵 Encaisser</button>
                     </form>
                     {% if it.status == 'partiel' %}<span style="font-size:10px;color:#888">payé {{ '{:,.0f}'.format(it.montant_paye or 0).replace(',', ' ') }} / {{ '{:,.0f}'.format(it.amount or 0).replace(',', ' ') }} F</span>{% endif %}
                     {% endif %}
@@ -212,4 +220,18 @@ function bulkDeleteFactures(){
 </tr>{% endfor %}</tbody></table></div>
 </div></div>
 {% endif %}
+<script>
+function encDest(id){
+  var d=document.getElementById('dest_'+id), bm=document.getElementById('bankmode_'+id);
+  if(!d||!bm) return;
+  var isBank = d.value.indexOf('banque:')===0;
+  bm.style.display = isBank ? 'inline-flex' : 'none';
+  if(isBank) encMode(id);
+}
+function encMode(id){
+  var bm=document.getElementById('bankmode_'+id); if(!bm) return;
+  var sel=bm.querySelector('select[name="mode_banque"]'), dr=document.getElementById('dremise_'+id);
+  if(dr) dr.style.display = (sel && sel.value==='remise') ? 'inline-block' : 'none';
+}
+</script>
 {% endblock %}
