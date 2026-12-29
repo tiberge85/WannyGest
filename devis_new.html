@@ -2,6 +2,18 @@
 {% block title %}WannyGest - Nouveau devis{% endblock %}
 {% block content %}
 <div class="page-header"><h1>📝 Nouveau devis / proforma</h1></div>
+
+<div style="background:#eef6f4;border:1px solid #cfe0db;border-radius:9px;padding:12px 14px;margin-bottom:14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+    <div style="font-size:13px;color:#1A7A6D;flex:1;min-width:220px">
+        <b>📄 Monter la proforma depuis un fichier Word</b><br>
+        <span style="font-size:11px;color:#666">Déposez un <b>.docx</b> contenant un tableau avec les colonnes <b>Désignation</b>, <b>Quantité</b> et <b>Prix unitaire</b> — les lignes se chargent automatiquement (vous ajustez ensuite).</span>
+    </div>
+    <form method="post" action="/devis/import-word" enctype="multipart/form-data" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <input type="file" name="word_file" accept=".docx" required style="font-size:12px;max-width:230px">
+        <button type="submit" class="btn btn-sm" style="background:#1A7A6D;color:#fff">⬆️ Importer</button>
+    </form>
+</div>
+
 <div class="card"><div class="card-body">
 <form method="post" id="devisForm" onsubmit="var b=this.querySelector('button[type=submit]'); if(b){setTimeout(function(){b.disabled=true;b.textContent='⏳ Création…';},0);} return true;">
     <div class="form-row">
@@ -513,4 +525,29 @@ document.addEventListener('DOMContentLoaded',function(){
   var c=document.getElementById('validityCustom'); if(c) c.addEventListener('input',_refreshExpiry);
 });
 </script>
+{% if import_data %}
+<script>
+(function(){
+  var DATA = {{ import_data|tojson }};
+  function fillRow(row, it){
+    if(!row || !it) return;
+    var d=row.querySelector('input[name$="_designation"]'); if(d) d.value=it.designation||'';
+    var det=row.querySelector('input[name$="_detail"]'); if(det) det.value=it.detail||'';
+    var q=row.querySelector('input[name$="_qty"]'); if(q) q.value=(it.qty||1);
+    var p=row.querySelector('input[name$="_prix"]'); if(p) p.value=(it.prix||0);
+  }
+  function run(){
+    var items=(DATA && DATA.items)||[];
+    if(DATA && DATA.objet){ var o=document.querySelector('input[name="objet"]'); if(o && !o.value) o.value=DATA.objet; }
+    if(DATA && DATA.client_name){ var cn=document.getElementById('cn'); if(cn && !cn.value) cn.value=DATA.client_name; }
+    if(!items.length) return;
+    for(var k=1;k<items.length;k++){ if(typeof addItem==='function') addItem(); }
+    var rows=document.querySelectorAll('#items .item-row');
+    for(var i=0;i<items.length && i<rows.length;i++){ fillRow(rows[i], items[i]); }
+    if(window._recalcDevis) window._recalcDevis();
+  }
+  if(document.readyState==='loading'){ document.addEventListener('DOMContentLoaded', run); } else { run(); }
+})();
+</script>
+{% endif %}
 {% endblock %}

@@ -12735,6 +12735,131 @@ def devis_page():
         d_stats=d_stats, d_val=d_val, d_val_amt=d_val_amt, search=search, mine_count=mine_count, statut=statut,
         validite=validite, min_margin=_proforma_min_margin(), date_from=_pf_from, date_to=_pf_to)
 
+def _docx_num(v):
+    """v285 : parse un nombre depuis une cellule Word (espaces, FCFA, virgules...)."""
+    import re as _re
+    s = (v or '').strip()
+    s = _re.sub(r'(?i)(fcfa|xof|cfa|f\b|€|\$)', '', s)
+    s = s.replace('\u202f', '').replace('\xa0', '').replace(' ', '')
+    s = s.replace(',', '.')
+    m = _re.findall(r'-?\d+(?:\.\d+)?', s)
+    if not m:
+        return None
+    try:
+        return float(m[0])
+    except Exception:
+        return None
+
+def _parse_devis_from_docx(path):
+    """v285 : extrait des lignes d'articles (désignation, qté, prix unitaire) + l'objet depuis un .docx.
+    Détecte le tableau par ses en-têtes (désignation / quantité / prix unitaire). Retourne un dict
+    {items:[{designation,detail,qty,prix}], objet, client_name}."""
+    from docx import Document as _Docx
+    import re as _re
+    def _norm(s):
+        import unicodedata as _u
+        s = (s or '').strip().lower()
+        s = ''.join(c for c in _u.normalize('NFD', s) if _u.category(c) != 'Mn')
+        return ' '.join(s.split())
+    KW_DES = ('designation', 'description', 'libelle', 'article', 'produit', 'prestation', 'denomination', 'intitule')
+    KW_QTE = ('qte', 'qté', 'quantite', 'quantity', 'qty', 'nombre', 'nbre', 'nb')
+    KW_PU  = ('prix unitaire', 'prix u', 'p.u', 'pu', 'prix', 'montant unitaire', 'tarif', 'cout unitaire', 'p unitaire')
+    KW_DET = ('detail', 'details', 'caracteristique', 'specification', 'ref', 'reference', 'marque')
+    def _match_col(h):
+        hn = _norm(h)
+        if not hn: return None
+        if any(k in hn for k in KW_QTE): return 'qty'
+        if any(k in hn for k in KW_PU) and 'total' not in hn: return 'prix'
+        if any(k in hn for k in KW_DET): return 'detail'
+        if any(k in hn for k in KW_DES): return 'designation'
+        return None
+    doc = _Docx(path)
+    items = []
+    for tbl in doc.tables:
+        rows = tbl.rows
+        if len(rows) < 2:
+            continue
+        # chercher la ligne d'en-tête (parmi les 2 premières lignes)
+        header_idx = None; colmap = {}
+        for hi in range(min(2, len(rows))):
+            cells = [c.text for c in rows[hi].cells]
+            cm = {}
+            for ci, cell in enumerate(cells):
+                role = _match_col(cell)
+                if role and role not in cm.values():
+                    cm[ci] = role
+            if 'designation' in cm.values() and ('qty' in cm.values() or 'prix' in cm.values()):
+                header_idx = hi; colmap = cm; break
+        if header_idx is None:
+            continue
+        inv = {v: k for k, v in colmap.items()}
+        for r in rows[header_idx + 1:]:
+            cells = [c.text for c in r.cells]
+            def _cell(role):
+                i = inv.get(role)
+                return (cells[i].strip() if (i is not None and i < len(cells)) else '')
+            des = _cell('designation')
+            if not des or _norm(des) in ('total', 'totaux', 'sous total', 'sous-total', 'montant', 'tva', 'net a payer'):
+                continue
+            q = _docx_num(_cell('qty')) if 'qty' in inv else None
+            p = _docx_num(_cell('prix')) if 'prix' in inv else None
+            items.append({
+                'designation': des[:200],
+                'detail': (_cell('detail') if 'detail' in inv else '')[:200],
+                'qty': int(q) if (q and q > 0) else 1,
+                'prix': int(p) if (p and p > 0) else 0,
+            })
+        if items:
+            break  # on s'arrête au premier tableau exploitable
+    # Objet + client depuis les paragraphes
+    objet = ''; client_name = ''
+    for para in doc.paragraphs:
+        t = (para.text or '').strip()
+        if not t:
+            continue
+        low = _norm(t)
+        if not objet and low.startswith('objet'):
+            objet = _re.sub(r'(?i)^objet\s*[:\-]?\s*', '', t).strip()[:200]
+        if not client_name and (low.startswith('client') or low.startswith('doit') or low.startswith("a l'attention") or low.startswith('a l attention')):
+            client_name = _re.sub(r'(?i)^(client|doit|a l.?attention de?)\s*[:\-]?\s*', '', t).strip()[:120]
+    return {'items': items, 'objet': objet, 'client_name': client_name}
+
+
+@app.route('/devis/import-word', methods=['POST'])
+@permission_required('proforma_edit')
+def devis_import_word():
+    """v285 : monte une proforma/devis à partir d'un fichier Word (.docx). Les lignes extraites
+    pré-remplissent le formulaire de création — la comptabilité/commercial valide avant d'enregistrer."""
+    f = request.files.get('word_file')
+    if not f or not f.filename:
+        flash("Aucun fichier sélectionné.", "error")
+        return redirect('/devis/new')
+    if not f.filename.lower().endswith('.docx'):
+        flash("⚠️ Format non pris en charge. Enregistrez votre document au format Word récent (.docx), puis réessayez.", "error")
+        return redirect('/devis/new')
+    import tempfile as _tmp, os as _os
+    tmpd = _tmp.mkdtemp(prefix='wdimp_')
+    tmpf = _os.path.join(tmpd, 'import.docx')
+    try:
+        f.save(tmpf)
+        data = _parse_devis_from_docx(tmpf)
+    except Exception as e:
+        print(f"[v285] import word err : {e}", flush=True)
+        flash(f"Impossible de lire le fichier Word : {e}", "error")
+        return redirect('/devis/new')
+    finally:
+        try:
+            _os.remove(tmpf); _os.rmdir(tmpd)
+        except Exception:
+            pass
+    if not data.get('items'):
+        flash("Aucune ligne d'article détectée dans le document. Vérifiez qu'il contient un tableau avec des colonnes « Désignation », « Quantité » et « Prix unitaire ».", "error")
+        return redirect('/devis/new')
+    session['devis_import'] = data
+    flash(f"📄 {len(data['items'])} ligne(s) importée(s) depuis le Word — vérifiez et ajustez avant d'enregistrer.", "success")
+    return redirect('/devis/new?imported=1')
+
+
 @app.route('/devis/new', methods=['GET', 'POST'])
 @permission_required('proforma_edit')
 def devis_new():
@@ -12886,9 +13011,12 @@ def devis_new():
     default_commercial = current_user['full_name'] if current_user else ''
     try: _devis_tpls = get_devis_templates()
     except Exception: _devis_tpls = []
+    # v285 : données importées depuis un fichier Word (consommées une fois)
+    _import_data = session.pop('devis_import', None)
     return render_template('devis_new.html', page='devis', clients=clients, stock_items=stock_items,
                            catalog_items=catalog_items, default_commercial=default_commercial,
-                           templates=_devis_tpls, default_validity=_proforma_default_validity())
+                           templates=_devis_tpls, default_validity=_proforma_default_validity(),
+                           import_data=_import_data)
 
 @app.route('/devis/pdf/<int:did>')
 @permission_required_any('proforma', 'proforma_edit')  # v173 : voir OU éditer suffit pour exporter
