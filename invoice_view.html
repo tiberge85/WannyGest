@@ -127,6 +127,30 @@
         {% endif %}
     </div>
     
+    <!-- v287 : Cachet de mention (PAYÉ / LIVRÉ) -->
+    <div class="no-print" style="margin-top:16px;padding:16px;background:#fff8f3;border-radius:10px;border:1.5px solid #f0d2b4">
+        <h3 style="margin:0 0 10px;font-size:15px;color:#1A7A6D">🔖 Cachet de mention / statut</h3>
+        {% if inv.mention %}
+        <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:10px">
+            <span style="font-weight:800;font-size:16px;color:{% if 'PAYE' in inv.mention and 'LIVRE' not in inv.mention %}#C0392B{% elif inv.mention=='LIVRE' %}#1E8449{% else %}#C0392B{% endif %}">
+                {% if inv.mention=='PAYE' %}PAYÉ{% elif inv.mention=='LIVRE' %}LIVRÉ{% elif inv.mention=='PAYE_LIVRE' %}PAYÉ & LIVRÉ{% elif inv.mention=='LIVRE_PAYE' %}LIVRÉ & PAYÉ{% else %}{{ inv.mention }}{% endif %}
+            </span>
+            <span style="font-size:11px;color:#666">apposé le {{ inv.mention_at[:10] if inv.mention_at else '' }} — visible sur le PDF</span>
+            <form method="post" action="/comptabilite/facture/{{ inv.id }}/mention" style="margin-left:auto">
+                <input type="hidden" name="mention" value="">
+                <button type="submit" class="btn btn-sm btn-outline" style="color:#c53030;border-color:#c53030">🗑️ Retirer</button>
+            </form>
+        </div>
+        {% else %}
+        <p style="font-size:12px;color:#666;margin:0 0 10px">Apposez un cachet de statut sur le PDF de cette facture (avec la date du jour).</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <form method="post" action="/comptabilite/facture/{{ inv.id }}/mention"><input type="hidden" name="mention" value="PAYE"><button class="btn btn-sm" style="background:#C0392B;color:#fff">PAYÉ</button></form>
+            <form method="post" action="/comptabilite/facture/{{ inv.id }}/mention"><input type="hidden" name="mention" value="LIVRE"><button class="btn btn-sm" style="background:#1E8449;color:#fff">LIVRÉ</button></form>
+            <form method="post" action="/comptabilite/facture/{{ inv.id }}/mention"><input type="hidden" name="mention" value="PAYE_LIVRE"><button class="btn btn-sm" style="background:#8e3b2f;color:#fff">PAYÉ & LIVRÉ</button></form>
+        </div>
+        {% endif %}
+    </div>
+
     <!-- Pied de page officiel -->
     <div style="margin-top:30px;padding-top:12px;border-top:2px solid #1A7A6D;font-size:9px;color:#1A7A6D;text-align:center;line-height:1.6">
         {% if doc_params.footer_text %}<div><strong>{{ doc_params.footer_text }}</strong></div>{% endif %}

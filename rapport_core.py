@@ -64,6 +64,108 @@ BLUE = HexColor("#0000CC")
 LGRAY = HexColor("#F5F5F5")
 MGRAY = HexColor("#DDDDDD")
 
+# ======================== CACHETS NUMÉRIQUES (v287) ========================
+# Modèle C retenu : rectangulaire aux couleurs RAMYA, département + signataire + date.
+# Dessin vectoriel reportlab (pas d'image) → net à l'impression, aucune dépendance.
+
+class CachetFlowable(Flowable):
+    """Cachet de département RAMYA (Modèle C). Dessin vectoriel sur le canvas."""
+    def __init__(self, departement, signataire='', fonction='', date_str='',
+                 company='RAMYA TECHNOLOGIE ET INNOVATION',
+                 address='Abidjan Cocody Abatta',
+                 phone='Tél.: 27 22 20 44 98 / 07 09 50 02 43 / 05 44 20 12 70',
+                 rccm='CI-ABJ-03-2017-A-25092', ncc='1746141 B',
+                 width_mm=64.0, height_mm=34.0):
+        Flowable.__init__(self)
+        self.dep = (departement or '').upper()
+        self.sig = signataire or ''
+        self.fonc = fonction or ''
+        self.date_str = date_str or ''
+        self.company = company; self.address = address; self.phone = phone
+        self.rccm = rccm; self.ncc = ncc
+        self.width = width_mm * mm
+        self.height = height_mm * mm
+        self._teal = HexColor('#1A7A6D')
+        self._orange = HexColor('#E8862A')
+        self._gray = HexColor('#4B5563')
+
+    def wrap(self, aw, ah):
+        return (self.width, self.height)
+
+    def draw(self):
+        c = self.canv
+        W, H = self.width, self.height
+        c.saveState()
+        # léger angle "tampon"
+        c.translate(W/2.0, H/2.0); c.rotate(-2.5); c.translate(-W/2.0, -H/2.0)
+        # bordures
+        c.setLineWidth(1.4); c.setStrokeColor(self._teal)
+        c.roundRect(0.6*mm, 0.6*mm, W-1.2*mm, H-1.2*mm, 2.2*mm, stroke=1, fill=0)
+        c.setLineWidth(0.6); c.setStrokeColor(self._orange)
+        c.roundRect(1.8*mm, 1.8*mm, W-3.6*mm, H-3.6*mm, 1.6*mm, stroke=1, fill=0)
+        cx = W/2.0
+        y = H - 4.2*mm
+        c.setFillColor(self._teal); c.setFont('Helvetica-Bold', 7.3)
+        c.drawCentredString(cx, y, self.company); y -= 3.0*mm
+        c.setFillColor(self._gray); c.setFont('Helvetica-Bold', 5.6)
+        c.drawCentredString(cx, y, self.address); y -= 2.7*mm
+        c.setFont('Helvetica', 4.7)
+        c.drawCentredString(cx, y, self.phone); y -= 2.3*mm
+        c.drawCentredString(cx, y, "N\u00b0RCCM : %s  \u00b7  N\u00b0CC : %s" % (self.rccm, self.ncc)); y -= 2.0*mm
+        # séparateur pointillé
+        c.setStrokeColor(HexColor('#CBD5E1')); c.setLineWidth(0.4); c.setDash(1.2, 1.2)
+        c.line(6*mm, y, W-6*mm, y); c.setDash(); y -= 3.6*mm
+        # département
+        c.setFillColor(self._orange); c.setFont('Helvetica-Bold', 9.2)
+        c.drawCentredString(cx, y, self.dep); y -= 3.0*mm
+        # signataire
+        if self.sig or self.fonc:
+            who = self.sig + ((' \u00b7 ' + self.fonc) if self.fonc else '')
+            c.setFillColor(HexColor('#374151')); c.setFont('Helvetica-Bold', 5.8)
+            c.drawCentredString(cx, y, who); y -= 2.4*mm
+        if self.date_str:
+            c.setFillColor(HexColor('#6B7280')); c.setFont('Helvetica', 5.2)
+            c.drawCentredString(cx, y, "Appos\u00e9 le " + self.date_str)
+        c.restoreState()
+
+
+class MentionFlowable(Flowable):
+    """Cachet de mention/statut : PAYÉ (rouge), LIVRÉ (vert), ou combiné."""
+    def __init__(self, word, color_hex='#C0392B', date_str='',
+                 company='RAMYA TECHNOLOGIE ET INNOVATION',
+                 width_mm=52.0, height_mm=20.0):
+        Flowable.__init__(self)
+        self.word = (word or '').upper()
+        self.col = HexColor(color_hex)
+        self.date_str = date_str or ''
+        self.company = company
+        self.width = width_mm * mm
+        self.height = height_mm * mm
+
+    def wrap(self, aw, ah):
+        return (self.width, self.height)
+
+    def draw(self):
+        c = self.canv
+        W, H = self.width, self.height
+        c.saveState()
+        c.translate(W/2.0, H/2.0); c.rotate(-4); c.translate(-W/2.0, -H/2.0)
+        c.setStrokeColor(self.col); c.setLineWidth(1.6)
+        c.roundRect(0.8*mm, 0.8*mm, W-1.6*mm, H-1.6*mm, 2*mm, stroke=1, fill=0)
+        c.setLineWidth(0.6)
+        c.roundRect(1.8*mm, 1.8*mm, W-3.6*mm, H-3.6*mm, 1.4*mm, stroke=1, fill=0)
+        cx = W/2.0
+        fs = 15 if len(self.word) <= 7 else 11
+        c.setFillColor(self.col); c.setFont('Helvetica-Bold', fs)
+        c.drawCentredString(cx, H-8.2*mm, self.word)
+        c.setFont('Helvetica-Bold', 5.0)
+        c.drawCentredString(cx, H-11.6*mm, self.company)
+        if self.date_str:
+            c.setFont('Helvetica', 5.2)
+            c.drawCentredString(cx, H-14.4*mm, "le " + self.date_str)
+        c.restoreState()
+
+
 # ======================== UTILITAIRES ========================
 
 def t2m(t):
@@ -3117,10 +3219,43 @@ def generate_devis_pdf(devis_data, output_path, logo_path=None, doc_params=None)
             left_sig_elems.append(Paragraph("<br/>".join(sig_caption),
                 ParagraphStyle('sigcap', fontSize=9, leading=11)))
     
+    # v287 : cachet du département (auto selon le créateur, modifiable)
+    _cdep = (devis_data.get('cachet_dep') or '').strip()
+    if _cdep:
+        try:
+            _cdate = (devis_data.get('cachet_date') or signed_at or datetime.now().strftime('%d/%m/%Y')).strip()
+            left_sig_elems.append(Spacer(1, 2*mm))
+            left_sig_elems.append(CachetFlowable(
+                _cdep,
+                signataire=(devis_data.get('cachet_signataire') or '').strip(),
+                fonction=(devis_data.get('cachet_fonction') or '').strip(),
+                date_str=_cdate))
+        except Exception as _ce:
+            print(f"[generate_devis_pdf] cachet error: {_ce}", flush=True)
+
+    # v287 : cachet de mention (PAYÉ / LIVRÉ / combiné)
+    _ment = (devis_data.get('mention') or '').strip().upper()
+    _ment_map = {
+        'PAYE': ('PAY\u00c9', '#C0392B'), 'PAYÉ': ('PAY\u00c9', '#C0392B'),
+        'LIVRE': ('LIVR\u00c9', '#1E8449'), 'LIVRÉ': ('LIVR\u00c9', '#1E8449'),
+        'PAYE_LIVRE': ('PAY\u00c9 & LIVR\u00c9', '#C0392B'),
+        'LIVRE_PAYE': ('LIVR\u00c9 & PAY\u00c9', '#1E8449'),
+    }
+    _mention_flow = None
+    if _ment in _ment_map:
+        _w, _col = _ment_map[_ment]
+        _mdate = (devis_data.get('mention_date') or datetime.now().strftime('%d/%m/%Y')).strip()
+        try:
+            _mention_flow = MentionFlowable(_w, _col, date_str=_mdate)
+        except Exception as _me:
+            print(f"[generate_devis_pdf] mention error: {_me}", flush=True)
+
+    _right_cell = _mention_flow if _mention_flow is not None else Paragraph(
+        "<b>Visa Client</b>",
+        ParagraphStyle('visa', fontSize=10, fontName='Helvetica-Bold', alignment=TA_RIGHT))
     sig_row = [[
         left_sig_elems,
-        Paragraph("<b>Visa Client</b>",
-            ParagraphStyle('visa', fontSize=10, fontName='Helvetica-Bold', alignment=TA_RIGHT))
+        _right_cell
     ]]
     sig_t = Table(sig_row, colWidths=[110*mm, 70*mm])
     sig_t.setStyle(TableStyle([('VALIGN', (0,0), (-1,-1), 'TOP')]))

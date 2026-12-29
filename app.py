@@ -11204,6 +11204,8 @@ def invoice_view(fid):
     conn = _gdb()
     try: _ensure_invoice_breakdown(conn)   # v247 : colonnes + réparation des factures converties
     except Exception: pass
+    try: _ensure_cachets(conn)   # v287 : colonnes mention/cachet
+    except Exception: pass
     inv = conn.execute("SELECT * FROM invoices WHERE id=?", (fid,)).fetchone()
     conn.close()
     if not inv: flash("Facture non trouvée","error"); return redirect(url_for('comptabilite_page'))
@@ -11268,6 +11270,23 @@ def invoice_unsign(fid):
     return redirect(url_for('invoice_view', fid=fid))
 
 
+@app.route('/comptabilite/facture/<int:fid>/mention', methods=['POST'])
+@permission_required('comptabilite')
+def invoice_mention(fid):
+    """v287 : appose/retire un cachet de mention (PAYÉ / LIVRÉ / combiné) sur la facture."""
+    conn = _gdb(); _ensure_cachets(conn)
+    val = (request.form.get('mention', '') or '').strip().upper()
+    allowed = {'PAYE', 'LIVRE', 'PAYE_LIVRE', 'LIVRE_PAYE', ''}
+    if val not in allowed:
+        val = ''
+    from datetime import datetime as _dt
+    at = _dt.now().strftime('%Y-%m-%d %H:%M:%S') if val else None
+    conn.execute("UPDATE invoices SET mention=?, mention_at=? WHERE id=?", (val or None, at, fid))
+    conn.commit(); conn.close()
+    flash("✅ Mention mise à jour." if val else "Mention retirée.", "success")
+    return redirect(url_for('invoice_view', fid=fid))
+
+
 def _build_invoice_pdf_data(inv_row, conn):
     """Construit le dict attendu par generate_devis_pdf à partir d'une ligne invoices."""
     inv = dict(inv_row)
@@ -11327,7 +11346,7 @@ def _build_invoice_pdf_data(inv_row, conn):
             items[0]['qty'] = _f(items[0].get('qty')) or 1
             items[0]['remise'] = _f(items[0].get('remise', 0))
             total_ht_final = _base
-    return {
+    _res = {
         'doc_type': 'facture',
         'reference': inv.get('reference', ''),
         'date': (inv.get('created_at','') or '')[:10],
@@ -11357,6 +11376,20 @@ def _build_invoice_pdf_data(inv_row, conn):
         'signed_by': inv.get('signed_by', ''),
         'signed_role': inv.get('signed_role', ''),
     }
+    # v287 : cachet du département (auto selon le créateur, override si cachet_dep défini) + mention PAYÉ/LIVRÉ
+    try:
+        _cf = _cachet_fields_for(conn, inv.get('created_by'), inv.get('cachet_dep'))
+        if _cf:
+            _res['cachet_dep'] = _cf.get('cachet_dep', '')
+            _res['cachet_signataire'] = _cf.get('cachet_signataire', '')
+            _res['cachet_fonction'] = _cf.get('cachet_fonction', '')
+        _m = (inv.get('mention') or '').strip()
+        if _m:
+            _res['mention'] = _m
+            _res['mention_date'] = (inv.get('mention_at') or '')[:10]
+    except Exception as _ce:
+        print("[v287 invoice cachet]", _ce, flush=True)
+    return _res
 
 
 @app.route('/comptabilite/facture/<int:fid>/pdf')
@@ -13054,6 +13087,152 @@ def _ensure_devis_creator_sig(conn):
         pass
 
 
+# ===================== CACHETS NUMÉRIQUES PAR DÉPARTEMENT (v287) =====================
+CACHET_DEPARTEMENTS = [
+    'Direction Générale', 'Comptabilité', 'Commercial', 'Centre Technique',
+    'Moyens Généraux', 'Ressources Humaines', 'Informatique',
+    'Contrôle Qualité', 'Livraison',
+]
+
+def _ensure_cachets(conn):
+    """v287 : table de config des cachets par département + colonnes de cachet/mention
+    sur devis et invoices. Pré-remplit les départements au premier appel."""
+    try:
+        conn.execute("""CREATE TABLE IF NOT EXISTS cachets_departements (
+            departement TEXT PRIMARY KEY,
+            signataire_nom TEXT DEFAULT '',
+            signataire_fonction TEXT DEFAULT '',
+            actif INTEGER DEFAULT 1,
+            updated_at TEXT
+        )""")
+        n = conn.execute("SELECT COUNT(*) FROM cachets_departements").fetchone()[0]
+        if not n:
+            for d in CACHET_DEPARTEMENTS:
+                conn.execute("INSERT OR IGNORE INTO cachets_departements (departement) VALUES (?)", (d,))
+        else:
+            # compléter les départements manquants (ajouts ultérieurs)
+            existing = set(r[0] for r in conn.execute("SELECT departement FROM cachets_departements").fetchall())
+            for d in CACHET_DEPARTEMENTS:
+                if d not in existing:
+                    conn.execute("INSERT OR IGNORE INTO cachets_departements (departement) VALUES (?)", (d,))
+        # colonnes de cachet/mention sur les documents
+        for tbl in ('devis', 'invoices'):
+            try:
+                cols = [c[1] for c in conn.execute("PRAGMA table_info(%s)" % tbl).fetchall()]
+                for col in ('cachet_dep', 'mention', 'mention_at'):
+                    if col not in cols:
+                        try: conn.execute("ALTER TABLE %s ADD COLUMN %s TEXT" % (tbl, col))
+                        except Exception: pass
+            except Exception:
+                pass
+        conn.commit()
+    except Exception as _e:
+        print("[v287 _ensure_cachets]", _e, flush=True)
+
+
+def _cachet_fields_for(conn, created_by=None, override_dep=None):
+    """Résout le cachet à apposer : département du créateur (ou override), + signataire configuré.
+    Retourne un dict prêt à fusionner dans le data du PDF (vide si rien à poser)."""
+    try:
+        _ensure_cachets(conn)
+        dep = (override_dep or '').strip()
+        if not dep and created_by:
+            r = conn.execute("SELECT department FROM users WHERE id=?", (created_by,)).fetchone()
+            if r and r[0]:
+                dep = (r[0] or '').strip()
+        if not dep:
+            return {}
+        # correspondance souple avec la liste configurée (accents/casse)
+        def _n(s): return ''.join(ch for ch in (s or '').lower() if ch.isalnum())
+        row = conn.execute("SELECT departement, signataire_nom, signataire_fonction, COALESCE(actif,1) FROM cachets_departements").fetchall()
+        match = None
+        for rr in row:
+            if _n(rr[0]) == _n(dep):
+                match = rr; break
+        if match is None:
+            # département libre non configuré → cachet avec juste le nom du département
+            return {'cachet_dep': dep}
+        if not match[3]:
+            return {}
+        return {
+            'cachet_dep': match[0],
+            'cachet_signataire': match[1] or '',
+            'cachet_fonction': match[2] or '',
+        }
+    except Exception as _e:
+        print("[v287 _cachet_fields_for]", _e, flush=True)
+        return {}
+
+
+@app.route('/admin/cachets', methods=['GET', 'POST'])
+@admin_only_required
+def admin_cachets():
+    """v287 : configuration des cachets numériques par département (signataire)."""
+    conn = _gdb(); _ensure_cachets(conn)
+    if request.method == 'POST':
+        from datetime import datetime as _dt
+        now = _dt.now().strftime('%Y-%m-%d %H:%M:%S')
+        deps = request.form.getlist('departement')
+        for d in deps:
+            nom = (request.form.get('nom_' + d, '') or '').strip()
+            fonc = (request.form.get('fonction_' + d, '') or '').strip()
+            actif = 1 if request.form.get('actif_' + d) else 0
+            conn.execute("""UPDATE cachets_departements
+                SET signataire_nom=?, signataire_fonction=?, actif=?, updated_at=?
+                WHERE departement=?""", (nom, fonc, actif, now, d))
+        conn.commit(); conn.close()
+        flash("✅ Cachets des départements enregistrés.", "success")
+        return redirect('/admin/cachets')
+    rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM cachets_departements ORDER BY departement").fetchall()]
+    conn.close()
+    return render_template('admin_cachets.html', page='admin', cachets=rows)
+
+
+@app.route('/admin/cachets/apercu')
+@admin_only_required
+def admin_cachets_apercu():
+    """v287 : aperçu HTML des cachets configurés (Modèle C)."""
+    from datetime import datetime as _dt
+    conn = _gdb(); _ensure_cachets(conn)
+    rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM cachets_departements WHERE COALESCE(actif,1)=1 ORDER BY departement").fetchall()]
+    conn.close()
+    p = get_doc_params()
+    co = p.get('company_name', 'RAMYA TECHNOLOGIE ET INNOVATION')
+    ad = p.get('company_address', 'Abidjan Cocody Abatta')
+    tel = 'Tél.: ' + (p.get('company_phone', '') or '27 22 20 44 98 / 07 09 50 02 43 / 05 44 20 12 70')
+    ids = "N°RCCM : %s · N°CC : %s" % (p.get('company_rccm', 'CI-ABJ-03-2017-A-25092'), p.get('company_ncc', '1746141 B'))
+    today = _dt.now().strftime('%d/%m/%Y')
+    cards = []
+    for c in rows:
+        who = (c.get('signataire_nom') or 'Nom') + ' · ' + (c.get('signataire_fonction') or 'Fonction')
+        cards.append(
+            '<div class="cell"><div class="stamp"><div class="co">%s</div><div class="ad">%s</div>'
+            '<div class="tl">%s</div><div class="id">%s</div>'
+            '<div class="dep">%s</div><div class="sig">Signataire : %s</div>'
+            '<div class="dt">Apposé le %s</div></div></div>' % (
+                co, ad, tel, ids, (c.get('departement') or '').upper(), who, today))
+    html = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<title>Aperçu des cachets</title><style>
+body{margin:0;background:#f4f6f8;font-family:'Segoe UI',Arial,sans-serif;padding:24px}
+h1{font-size:20px;color:#1A7A6D}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:20px}
+.cell{background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:20px;display:flex;justify-content:center}
+.stamp{border:2px solid #1A7A6D;border-radius:10px;padding:11px 15px;text-align:center;width:244px;position:relative;transform:rotate(-2deg)}
+.stamp:before{content:"";position:absolute;inset:4px;border:1px solid #E8862A;border-radius:7px;opacity:.55}
+.stamp .co{font-weight:800;font-size:13px;color:#1A7A6D;line-height:1.1}
+.stamp .ad{font-size:10px;color:#4b5563;font-weight:600;margin-top:2px}
+.stamp .tl{font-size:8px;color:#4b5563;margin-top:2px}
+.stamp .id{font-size:8.5px;color:#4b5563}
+.stamp .dep{margin-top:6px;font-size:15px;font-weight:800;color:#E8862A;text-transform:uppercase;border-top:1px dashed #cbd5e1;padding-top:4px}
+.stamp .sig{font-size:9.5px;color:#374151;margin-top:3px;font-weight:600}
+.stamp .dt{font-size:9px;color:#6b7280;margin-top:1px}
+</style></head><body><h1>🔖 Aperçu des cachets configurés</h1>
+<div class="grid">%s</div></body></html>""" % (''.join(cards) or '<p>Aucun cachet actif.</p>')
+    return html
+
+
 @app.route('/devis/<int:did>/envoyer')
 @permission_required('proforma_edit')
 def devis_envoyer(did):
@@ -13140,8 +13319,19 @@ def devis_pdf(did):
                 devis['redacteur_date'] = dt.strftime('%d/%m/%Y à %H:%M')
             except: devis['redacteur_date'] = ca[:16]
     logo_r = next((os.path.join(BASE_DIR, n) for n in ["logo_ramya.png","logo_wannygest.png"] if os.path.exists(os.path.join(BASE_DIR, n))), None)
+    # v287 : cachet du département (auto selon le créateur, override si devis.cachet_dep)
+    try:
+        _cc = _gdb()
+        _cf = _cachet_fields_for(_cc, devis.get('created_by'), devis.get('cachet_dep'))
+        _cc.close()
+        if _cf:
+            devis['cachet_dep'] = _cf.get('cachet_dep', '')
+            devis['cachet_signataire'] = _cf.get('cachet_signataire', '')
+            devis['cachet_fonction'] = _cf.get('cachet_fonction', '')
+    except Exception as _ce:
+        print("[v287 devis cachet]", _ce, flush=True)
     generate_devis_pdf(devis, output, logo_path=logo_r, doc_params=get_doc_params())
-    
+
     return send_file(output, as_attachment=True, download_name=f"{devis['reference']}.pdf")
 
 
@@ -57250,6 +57440,13 @@ def project_devis_pdf(pid):
             devis['redacteur'] = u['full_name'] if u else ''
         logo_r = next((os.path.join(BASE_DIR, n) for n in ["logo_ramya.png", "logo_wannygest.png"]
                        if os.path.exists(os.path.join(BASE_DIR, n))), None)
+        try:
+            _cc = _gdb(); _cf = _cachet_fields_for(_cc, devis.get('created_by'), devis.get('cachet_dep')); _cc.close()
+            if _cf:
+                devis['cachet_dep'] = _cf.get('cachet_dep', '')
+                devis['cachet_signataire'] = _cf.get('cachet_signataire', '')
+                devis['cachet_fonction'] = _cf.get('cachet_fonction', '')
+        except Exception: pass
         generate_devis_pdf(devis, output, logo_path=logo_r, doc_params=get_doc_params())
         return send_file(output, as_attachment=False, download_name="%s.pdf" % devis['reference'])
     except Exception as e:

@@ -1,0 +1,38 @@
+{% extends "base.html" %}{% block title %}WannyGest - Cachets des départements{% endblock %}{% block content %}
+<div class="page-header"><h1>🔖 Cachets des départements</h1>
+<a href="/admin" class="btn btn-outline btn-sm">← Admin</a></div>
+
+<div class="card"><div class="card-body">
+    <div style="background:#eef6f4;border:1px solid #cfe0db;border-radius:9px;padding:12px 14px;margin-bottom:18px;font-size:13px;color:#1A7A6D">
+        Les informations RAMYA (nom, adresse, téléphones, RCCM, CC) sont <b>fixes</b>. Renseignez ici le <b>signataire</b> de chaque département.
+        Le cachet se pose <b>automatiquement</b> sur chaque document selon le département de son créateur (date du jour incluse).
+        <br>👉 Le rattachement d'un utilisateur à un département se fait dans <a href="/admin" style="font-weight:700">Admin → Utilisateurs</a> (champ « Département »).
+    </div>
+
+    <form method="post" action="/admin/cachets">
+    <table style="width:100%;border-collapse:collapse;font-size:13px">
+        <thead><tr style="background:#1A7A6D;color:#fff">
+            <th style="padding:9px;text-align:left">Département</th>
+            <th style="padding:9px;text-align:left">Nom du signataire</th>
+            <th style="padding:9px;text-align:left">Fonction</th>
+            <th style="padding:9px;text-align:center">Actif</th>
+        </tr></thead>
+        <tbody>
+        {% for c in cachets %}
+        <tr style="border-bottom:1px solid #eee;{% if loop.index is divisibleby 2 %}background:#f8faf9{% endif %}">
+            <td style="padding:8px;font-weight:700;color:#E8862A">{{ c.departement }}
+                <input type="hidden" name="departement" value="{{ c.departement }}"></td>
+            <td style="padding:8px"><input type="text" name="nom_{{ c.departement }}" value="{{ c.signataire_nom or '' }}" placeholder="Nom complet" style="width:100%;padding:7px;border:1px solid #ddd;border-radius:6px"></td>
+            <td style="padding:8px"><input type="text" name="fonction_{{ c.departement }}" value="{{ c.signataire_fonction or '' }}" placeholder="Ex: Comptable" style="width:100%;padding:7px;border:1px solid #ddd;border-radius:6px"></td>
+            <td style="padding:8px;text-align:center"><input type="checkbox" name="actif_{{ c.departement }}" {% if c.actif %}checked{% endif %} style="width:18px;height:18px"></td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    <div style="margin-top:16px;display:flex;gap:10px">
+        <button type="submit" class="btn btn-orange">💾 Enregistrer les cachets</button>
+        <a href="/admin/cachets/apercu" target="_blank" class="btn btn-outline">👁️ Aperçu des cachets</a>
+    </div>
+    </form>
+</div></div>
+{% endblock %}

@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cachets numériques RAMYA — Modèle retenu</title>
+<style>
+:root{--ramg:#1A7A6D;--ramo:#E8862A;--red:#C0392B;--green:#1E8449;--bg:#f4f6f8;--card:#fff;--muted:#6b7280;}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#0e1116;--card:#171b22;--muted:#9aa4b2;}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);font-family:'Segoe UI',system-ui,Arial,sans-serif;color:#1f2937}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) body{color:#e6e9ee}}
+.wrap{max-width:1100px;margin:0 auto;padding:28px 16px 60px}
+header h1{margin:0 0 6px;font-size:26px}
+header p{margin:0;color:var(--muted);font-size:14px;max-width:780px;line-height:1.5}
+.badge{display:inline-block;background:#eef6f4;color:var(--ramg);font-size:11px;font-weight:700;padding:3px 9px;border-radius:20px;margin-bottom:8px}
+.sec{margin-top:34px}
+.sec h2{font-size:18px;margin:0 0 4px;color:var(--ramg)}
+.sec .d{color:var(--muted);font-size:13px;margin:0 0 16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(258px,1fr));gap:22px}
+.cell{background:var(--card);border:1px solid rgba(0,0,0,.08);border-radius:14px;padding:22px 14px 14px;display:flex;flex-direction:column;align-items:center;box-shadow:0 2px 10px rgba(0,0,0,.05)}
+.cell .lab{margin-top:12px;font-size:12px;color:var(--muted)}
+.stage{min-height:170px;display:flex;align-items:center;justify-content:center}
+
+/* ---- Cachet département — Modèle C (couleurs RAMYA) ---- */
+.stamp-mod{border:2px solid var(--ramg);border-radius:10px;padding:11px 15px 10px;text-align:center;width:244px;background:#fff;color:var(--ramg);position:relative;transform:rotate(-2deg)}
+.stamp-mod:before{content:"";position:absolute;inset:4px;border:1px solid var(--ramo);border-radius:7px;pointer-events:none;opacity:.55}
+.stamp-mod .co{font-weight:800;font-size:13px;line-height:1.1}
+.stamp-mod .ad{font-size:10px;color:#4b5563;margin-top:2px;font-weight:600}
+.stamp-mod .tl{font-size:8px;color:#4b5563;margin-top:2px;line-height:1.25}
+.stamp-mod .id{font-size:8.5px;color:#4b5563;margin-top:1px}
+.stamp-mod .dep{margin-top:6px;font-size:15px;font-weight:800;color:var(--ramo);text-transform:uppercase;letter-spacing:.5px;border-top:1px dashed #cbd5e1;padding-top:4px}
+.stamp-mod .sig{font-size:9.5px;color:#374151;margin-top:3px;font-weight:600}
+.stamp-mod .dt{font-size:9px;color:#6b7280;margin-top:1px}
+
+/* ---- Cachets de mention / statut ---- */
+.stamp-tag{width:210px;text-align:center;padding:12px 14px;border-radius:9px;background:#fff;position:relative;transform:rotate(-4deg);border:2.5px solid var(--red);color:var(--red)}
+.stamp-tag.green{border-color:var(--green);color:var(--green)}
+.stamp-tag:before{content:"";position:absolute;inset:4px;border:1px solid currentColor;border-radius:6px;opacity:.5;pointer-events:none}
+.stamp-tag .w{font-size:26px;font-weight:900;letter-spacing:2px;line-height:1}
+.stamp-tag .w.sm{font-size:19px;letter-spacing:1px}
+.stamp-tag .co2{font-size:8.5px;font-weight:700;margin-top:5px;letter-spacing:.3px}
+.stamp-tag .dt2{font-size:9px;margin-top:2px;opacity:.85}
+
+.note{margin-top:40px;background:var(--card);border:1px solid rgba(0,0,0,.08);border-radius:12px;padding:18px 20px;font-size:14px;line-height:1.6}
+.note b{color:var(--ramg)}
+.note ul{margin:8px 0 0;padding-left:18px}
+.note li{margin:3px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div class="badge">Modèle retenu — Rectangulaire RAMYA (C) · département + signataire + date</div>
+  <h1>Cachets numériques RAMYA par département</h1>
+  <p>Les informations de la société (nom, adresse, téléphones, RCCM, CC) sont <b>fixes</b>. Chaque service saisit seulement son <b>signataire</b> ; le <b>département</b> et la <b>date</b> se remplissent automatiquement, et le cachet se pose sur chaque document généré.</p>
+</header>
+
+<div class="sec">
+  <h2>Cachets des départements</h2>
+  <p class="d">Même gabarit pour tous les services. Le bloc « signataire » est un exemple : chaque responsable y mettra son nom et sa fonction.</p>
+  <div class="grid" id="gDep"></div>
+</div>
+
+<div class="sec">
+  <h2>Cachets de mention / statut</h2>
+  <p class="d">Appliqués sur un document selon son état (facture réglée, bon livré…). La date se remplit automatiquement.</p>
+  <div class="grid" id="gTag"></div>
+</div>
+
+<div class="note">
+  <div class="badge">Comment ça marchera dans le programme</div>
+  <div style="margin-top:8px">Un onglet <b>« Cachets des départements »</b> (Admin). Le reste des informations RAMYA est <b>conservé</b> ; chaque service renseigne seulement :</div>
+  <ul>
+    <li>le <b>nom du département</b> (déjà pré-rempli dans la liste) ;</li>
+    <li>le <b>nom et la fonction du signataire</b> ;</li>
+  </ul>
+  <div style="margin-top:6px">Ensuite, à <b>chaque création d'un document sortant</b> (proforma, facture, bon, fiche…), le cachet du service se <b>positionne automatiquement</b> avec la <b>date du jour</b>, près de la zone de signature. Les cachets <b>PAYÉ / LIVRÉ</b> s'apposent d'un clic depuis la facture ou le bon concerné.</div>
+</div>
+</div>
+
+<script>
+var CO="RAMYA TECHNOLOGIE ET INNOVATION";
+var AD="Abidjan Cocody Abatta";
+var TL="Tél.: 27 22 20 44 98 / 07 09 50 02 43 / 05 44 20 12 70";
+var ID="N°RCCM : CI-ABJ-03-2017-A-25092 · N°CC : 1746141 B";
+var DATE=new Date().toLocaleDateString('fr-FR');
+var DEPS=["Direction Générale","Comptabilité","Commercial","Centre Technique","Moyens Généraux","Ressources Humaines","Informatique","Contrôle Qualité","Livraison"];
+
+function depStamp(dep){
+  return '<div class="stamp-mod"><div class="co">'+CO+'</div><div class="ad">'+AD+'</div>'
+    +'<div class="tl">'+TL+'</div><div class="id">'+ID+'</div>'
+    +'<div class="dep">'+dep+'</div>'
+    +'<div class="sig">Signataire : Nom · Fonction</div>'
+    +'<div class="dt">Apposé le '+DATE+'</div></div>';
+}
+function tagStamp(word, cls, small){
+  return '<div class="stamp-tag'+(cls?' '+cls:'')+'"><div class="w'+(small?' sm':'')+'">'+word+'</div>'
+    +'<div class="co2">RAMYA TECHNOLOGIE ET INNOVATION</div>'
+    +'<div class="dt2">le '+DATE+'</div></div>';
+}
+
+document.getElementById('gDep').innerHTML=DEPS.map(function(d){
+  return '<div class="cell"><div class="stage">'+depStamp(d)+'</div><div class="lab">'+d+'</div></div>';
+}).join('');
+
+var TAGS=[
+  {w:'PAYÉ', cls:'', sm:false, lab:'Payé'},
+  {w:'LIVRÉ', cls:'green', sm:false, lab:'Livré'},
+  {w:'PAYÉ &amp; LIVRÉ', cls:'', sm:true, lab:'Payé &amp; Livré'},
+  {w:'LIVRÉ &amp; PAYÉ', cls:'green', sm:true, lab:'Livré &amp; Payé'}
+];
+document.getElementById('gTag').innerHTML=TAGS.map(function(t){
+  return '<div class="cell"><div class="stage">'+tagStamp(t.w,t.cls,t.sm)+'</div><div class="lab">'+t.lab+'</div></div>';
+}).join('');
+</script>
+</body>
+</html>
