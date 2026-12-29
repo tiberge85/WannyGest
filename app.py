@@ -13165,7 +13165,7 @@ def _cachet_fields_for(conn, created_by=None, override_dep=None):
 
 
 @app.route('/admin/cachets', methods=['GET', 'POST'])
-@admin_only_required
+@permission_required_any('admin', 'users_manage')
 def admin_cachets():
     """v287 : configuration des cachets numériques par département (signataire)."""
     conn = _gdb(); _ensure_cachets(conn)
@@ -13190,7 +13190,7 @@ def admin_cachets():
 
 
 @app.route('/admin/cachets/apercu')
-@admin_only_required
+@permission_required_any('admin', 'users_manage')
 def admin_cachets_apercu():
     """v287 : aperçu HTML des cachets configurés (Modèle C)."""
     from datetime import datetime as _dt

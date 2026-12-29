@@ -12,8 +12,8 @@
     <a href="/admin?section=tenders" class="btn {% if section=='tenders' %}btn-primary{% else %}btn-outline{% endif %} btn-sm">📡 Appels d'offres</a>
     <a href="/admin?section=smtp" class="btn {% if section=='smtp' %}btn-primary{% else %}btn-outline{% endif %} btn-sm">📧 SMTP</a>
     <a href="/admin?section=settings" class="btn {% if section=='settings' %}btn-primary{% else %}btn-outline{% endif %} btn-sm">⚙️ Paramètres système</a>
-    <a href="/admin/cachets" class="btn btn-outline btn-sm">🔖 Cachets des départements</a>
     {% endif %}
+    <a href="/admin/cachets" class="btn btn-outline btn-sm">🔖 Cachets des départements</a>
 </div>
 
 {% if not section or section == 'users' %}
