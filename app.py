@@ -11212,14 +11212,7 @@ def invoice_view(fid):
     inv = dict(inv)
     inv['items'] = json.loads(inv.get('items_json','[]') or '[]')
     # v284 : signature enregistrée de l'utilisateur (comptable) → réutilisable sur chaque facture
-    _usig = None
-    try:
-        _sc = _gdb()
-        _sr = _sc.execute("SELECT signature_data FROM user_signatures WHERE user_id=?", (session.get('user_id'),)).fetchone()
-        _sc.close()
-        if _sr: _usig = _sr['signature_data']
-    except Exception:
-        _usig = None
+    _usig = _get_user_signature(session.get('user_id'))  # v288 : signature centrale (toutes agences)
     return render_template('invoice_view.html', page='comptabilite', inv=inv, inv_items=inv['items'], user_signature=_usig)
 
 
@@ -12897,12 +12890,18 @@ def devis_import_word():
 @permission_required('proforma_edit')
 def devis_new():
     if request.method == 'POST':
-      # v286 : signature du CRÉATEUR obligatoire AVANT enregistrement (tous les documents)
+      # v286/v288 : signature du CRÉATEUR obligatoire AVANT enregistrement (tous les documents)
       _creator_sig = (request.form.get('creator_signature', '') or '').strip()
       if not _creator_sig.startswith('data:image'):
-          flash("✍️ Vous devez apposer votre signature avant d'enregistrer le document. "
-                "Cliquez sur « Apposer ma signature » (ou enregistrez d'abord votre signature dans « Ma signature »).", "error")
-          return redirect('/devis/new')
+          # Filet de sécurité : si l'utilisateur a une signature enregistrée, l'utiliser
+          # automatiquement (évite tout blocage si le bouton n'a pas été cliqué / souci JS).
+          _saved = _get_user_signature(session.get('user_id'))
+          if _saved and _saved.startswith('data:image'):
+              _creator_sig = _saved
+          else:
+              flash("✍️ Aucune signature trouvée. Enregistrez d'abord votre signature dans « Ma signature » "
+                    "(menu en haut à droite), puis revenez créer le document.", "error")
+              return redirect('/devis/new')
       try:
         # v162 : parseurs robustes (espaces, virgules, valeurs vides) — évite les 500 « non numérique »
         def _num(v, default=0.0):
@@ -13065,11 +13064,7 @@ def devis_new():
     # v285 : données importées depuis un fichier Word (consommées une fois)
     _import_data = session.pop('devis_import', None)
     # v286 : signature enregistrée du créateur (pour signer en 1 clic)
-    _usig = None
-    try:
-        _sc = _gdb(); _sr = _sc.execute("SELECT signature_data FROM user_signatures WHERE user_id=?", (session.get('user_id'),)).fetchone(); _sc.close()
-        if _sr: _usig = _sr['signature_data']
-    except Exception: _usig = None
+    _usig = _get_user_signature(session.get('user_id'))  # v288 : signature centrale (toutes agences)
     return render_template('devis_new.html', page='devis', clients=clients, stock_items=stock_items,
                            catalog_items=catalog_items, default_commercial=default_commercial,
                            templates=_devis_tpls, default_validity=_proforma_default_validity(),
@@ -13083,6 +13078,66 @@ def _ensure_devis_creator_sig(conn):
             if col not in cols:
                 try: conn.execute("ALTER TABLE devis ADD COLUMN %s TEXT" % col)
                 except Exception: pass
+    except Exception:
+        pass
+
+
+# ===================== SIGNATURE RÉUTILISABLE PARTAGÉE ENTRE AGENCES (v288) =====================
+# Problème : user_signatures est stockée par agence (une base par agence). Une signature
+# enregistrée dans l'agence A n'était pas retrouvée dans l'agence B. On la stocke donc dans
+# la base CENTRALE (_control.db), partagée par toutes les agences.
+def _central_signatures_conn():
+    import sqlite3 as _sq
+    from models import CONTROL_DB_PATH, _ensure_control_db
+    _ensure_control_db()
+    c = _sq.connect(CONTROL_DB_PATH, timeout=10.0)
+    c.row_factory = _sq.Row
+    c.execute("""CREATE TABLE IF NOT EXISTS user_signatures_central (
+        user_id INTEGER PRIMARY KEY, signature_data TEXT, full_name TEXT, role TEXT, updated_at TEXT)""")
+    return c
+
+def _get_user_signature(user_id):
+    """Signature réutilisable : base centrale d'abord, repli sur l'ancienne table per-agence."""
+    if not user_id:
+        return None
+    try:
+        c = _central_signatures_conn()
+        r = c.execute("SELECT signature_data FROM user_signatures_central WHERE user_id=?", (user_id,)).fetchone()
+        c.close()
+        if r and r['signature_data']:
+            return r['signature_data']
+    except Exception as _e:
+        print("[v288 get_sig central]", _e, flush=True)
+    try:
+        c = _gdb()
+        r = c.execute("SELECT signature_data FROM user_signatures WHERE user_id=?", (user_id,)).fetchone()
+        c.close()
+        if r and r['signature_data']:
+            # migration douce : recopier vers la base centrale
+            try: _save_user_signature(user_id, r['signature_data'])
+            except Exception: pass
+            return r['signature_data']
+    except Exception:
+        pass
+    return None
+
+def _save_user_signature(user_id, sig, full_name='', role=''):
+    try:
+        c = _central_signatures_conn()
+        c.execute("""INSERT OR REPLACE INTO user_signatures_central
+            (user_id, signature_data, full_name, role, updated_at)
+            VALUES (?,?,?,?,datetime('now'))""", (user_id, sig, full_name, role))
+        c.commit(); c.close()
+        return True
+    except Exception as _e:
+        print("[v288 save_sig central]", _e, flush=True)
+        return False
+
+def _delete_user_signature(user_id):
+    try:
+        c = _central_signatures_conn()
+        c.execute("DELETE FROM user_signatures_central WHERE user_id=?", (user_id,))
+        c.commit(); c.close()
     except Exception:
         pass
 
@@ -22669,6 +22724,7 @@ def my_signature_page():
         if action == 'delete':
             conn.execute("DELETE FROM user_signatures WHERE user_id=?", (user['id'],))
             conn.commit()
+            _delete_user_signature(user['id'])  # v288 : base centrale
             flash("🗑️ Signature supprimée", "success")
         elif sig_data and len(sig_data) >= 50:
             conn.execute("""INSERT OR REPLACE INTO user_signatures
@@ -22676,20 +22732,24 @@ def my_signature_page():
                 VALUES (?, ?, ?, ?, datetime('now'))""",
                 (user['id'], sig_data, user['full_name'], user['role']))
             conn.commit()
-            flash("✅ Signature enregistrée — Elle sera réutilisée pour vos validations futures", "success")
+            _save_user_signature(user['id'], sig_data, user['full_name'], user['role'])  # v288 : partagée toutes agences
+            flash("✅ Signature enregistrée — Elle sera réutilisée sur tous vos documents (toutes agences)", "success")
         else:
             flash("⚠️ Veuillez dessiner une signature avant d'enregistrer", "error")
         conn.close()
         return redirect('/my/signature')
-    
-    conn = _gdb()
-    sig = conn.execute("SELECT signature_data, updated_at FROM user_signatures WHERE user_id=?",
-        (user['id'],)).fetchone()
-    conn.close()
-    
+
+    _sig_data = _get_user_signature(user['id'])  # v288 : base centrale (toutes agences)
+    _sig_upd = None
+    try:
+        _cc = _central_signatures_conn()
+        _rr = _cc.execute("SELECT updated_at FROM user_signatures_central WHERE user_id=?", (user['id'],)).fetchone()
+        _cc.close()
+        if _rr: _sig_upd = _rr['updated_at']
+    except Exception: _sig_upd = None
     return render_template('my_signature.html', page='my_signature',
-        sig_data=sig['signature_data'] if sig else '',
-        sig_updated=sig['updated_at'] if sig else None,
+        sig_data=_sig_data or '',
+        sig_updated=_sig_upd,
         user=user)
 
 
