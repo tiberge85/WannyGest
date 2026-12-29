@@ -69,25 +69,25 @@ MGRAY = HexColor("#DDDDDD")
 # Dessin vectoriel reportlab (pas d'image) → net à l'impression, aucune dépendance.
 
 class CachetFlowable(Flowable):
-    """Cachet de département RAMYA (Modèle C). Dessin vectoriel sur le canvas."""
-    def __init__(self, departement, signataire='', fonction='', date_str='',
+    """Cachet de département RAMYA. Dessin vectoriel sur le canvas.
+    style='bleu' : rectangulaire classique encre bleue (Modèle A).
+    style='ramya' : rectangulaire couleurs RAMYA vert+orange (Modèle C)."""
+    def __init__(self, departement, signataire='', fonction='', date_str='', style='bleu',
                  company='RAMYA TECHNOLOGIE ET INNOVATION',
                  address='Abidjan Cocody Abatta',
                  phone='Tél.: 27 22 20 44 98 / 07 09 50 02 43 / 05 44 20 12 70',
                  rccm='CI-ABJ-03-2017-A-25092', ncc='1746141 B',
-                 width_mm=64.0, height_mm=34.0):
+                 width_mm=64.0, height_mm=32.0):
         Flowable.__init__(self)
         self.dep = (departement or '').upper()
         self.sig = signataire or ''
         self.fonc = fonction or ''
         self.date_str = date_str or ''
+        self.style = (style or 'bleu').lower()
         self.company = company; self.address = address; self.phone = phone
         self.rccm = rccm; self.ncc = ncc
         self.width = width_mm * mm
         self.height = height_mm * mm
-        self._teal = HexColor('#1A7A6D')
-        self._orange = HexColor('#E8862A')
-        self._gray = HexColor('#4B5563')
 
     def wrap(self, aw, ah):
         return (self.width, self.height)
@@ -95,33 +95,38 @@ class CachetFlowable(Flowable):
     def draw(self):
         c = self.canv
         W, H = self.width, self.height
+        if self.style == 'bleu':
+            ink = HexColor('#1C3FA0'); ink2 = HexColor('#17317D'); dep_col = ink
+            b_outer = ink; b_inner = ink; sep_col = HexColor('#9FB0D8')
+        else:  # ramya
+            ink = HexColor('#1A7A6D'); ink2 = HexColor('#4B5563'); dep_col = HexColor('#E8862A')
+            b_outer = HexColor('#1A7A6D'); b_inner = HexColor('#E8862A'); sep_col = HexColor('#CBD5E1')
         c.saveState()
-        # léger angle "tampon"
         c.translate(W/2.0, H/2.0); c.rotate(-2.5); c.translate(-W/2.0, -H/2.0)
-        # bordures
-        c.setLineWidth(1.4); c.setStrokeColor(self._teal)
+        # bordures (double)
+        c.setLineWidth(1.4); c.setStrokeColor(b_outer)
         c.roundRect(0.6*mm, 0.6*mm, W-1.2*mm, H-1.2*mm, 2.2*mm, stroke=1, fill=0)
-        c.setLineWidth(0.6); c.setStrokeColor(self._orange)
+        c.setLineWidth(0.6); c.setStrokeColor(b_inner)
         c.roundRect(1.8*mm, 1.8*mm, W-3.6*mm, H-3.6*mm, 1.6*mm, stroke=1, fill=0)
         cx = W/2.0
         y = H - 4.2*mm
-        c.setFillColor(self._teal); c.setFont('Helvetica-Bold', 7.3)
+        c.setFillColor(ink); c.setFont('Helvetica-Bold', 7.3)
         c.drawCentredString(cx, y, self.company); y -= 3.0*mm
-        c.setFillColor(self._gray); c.setFont('Helvetica-Bold', 5.6)
+        c.setFillColor(ink2); c.setFont('Helvetica-Bold', 5.6)
         c.drawCentredString(cx, y, self.address); y -= 2.7*mm
         c.setFont('Helvetica', 4.7)
         c.drawCentredString(cx, y, self.phone); y -= 2.3*mm
         c.drawCentredString(cx, y, "N\u00b0RCCM : %s  \u00b7  N\u00b0CC : %s" % (self.rccm, self.ncc)); y -= 2.0*mm
-        # séparateur pointillé
-        c.setStrokeColor(HexColor('#CBD5E1')); c.setLineWidth(0.4); c.setDash(1.2, 1.2)
+        # séparateur
+        c.setStrokeColor(sep_col); c.setLineWidth(0.5); c.setDash(1.2, 1.2)
         c.line(6*mm, y, W-6*mm, y); c.setDash(); y -= 3.6*mm
         # département
-        c.setFillColor(self._orange); c.setFont('Helvetica-Bold', 9.2)
+        c.setFillColor(dep_col); c.setFont('Helvetica-Bold', 9.2)
         c.drawCentredString(cx, y, self.dep); y -= 3.0*mm
         # signataire
         if self.sig or self.fonc:
             who = self.sig + ((' \u00b7 ' + self.fonc) if self.fonc else '')
-            c.setFillColor(HexColor('#374151')); c.setFont('Helvetica-Bold', 5.8)
+            c.setFillColor(ink2); c.setFont('Helvetica-Bold', 5.8)
             c.drawCentredString(cx, y, who); y -= 2.4*mm
         if self.date_str:
             c.setFillColor(HexColor('#6B7280')); c.setFont('Helvetica', 5.2)
@@ -3176,7 +3181,23 @@ def generate_devis_pdf(devis_data, output_path, logo_path=None, doc_params=None)
 
     left_sig_elems = [Paragraph("<i>Signature autorisée</i>",
             ParagraphStyle('sigL', fontSize=10, fontName='Helvetica-Oblique'))]
-    
+
+    # v288 : CACHET apposé juste sous « Signature autorisée » (sans la date « Apposé le »),
+    # puis la signature manuscrite + « Signé le… » en dessous.
+    _cdep = (devis_data.get('cachet_dep') or '').strip()
+    if _cdep:
+        try:
+            left_sig_elems.append(Spacer(1, 2*mm))
+            left_sig_elems.append(CachetFlowable(
+                _cdep,
+                signataire=(devis_data.get('cachet_signataire') or '').strip(),
+                fonction=(devis_data.get('cachet_fonction') or '').strip(),
+                date_str='',
+                style=(devis_data.get('cachet_style') or 'bleu')))
+            left_sig_elems.append(Spacer(1, 2*mm))
+        except Exception as _ce:
+            print(f"[generate_devis_pdf] cachet error: {_ce}", flush=True)
+
     if sig_data and sig_data.startswith('data:image'):
         sig_img_ok = False
         try:
@@ -3224,20 +3245,6 @@ def generate_devis_pdf(devis_data, output_path, logo_path=None, doc_params=None)
             left_sig_elems.append(Paragraph("<br/>".join(sig_caption),
                 ParagraphStyle('sigcap', fontSize=9, leading=11)))
     
-    # v287 : cachet du département (auto selon le créateur, modifiable)
-    _cdep = (devis_data.get('cachet_dep') or '').strip()
-    if _cdep:
-        try:
-            _cdate = (devis_data.get('cachet_date') or signed_at or datetime.now().strftime('%d/%m/%Y')).strip()
-            left_sig_elems.append(Spacer(1, 2*mm))
-            left_sig_elems.append(CachetFlowable(
-                _cdep,
-                signataire=(devis_data.get('cachet_signataire') or '').strip(),
-                fonction=(devis_data.get('cachet_fonction') or '').strip(),
-                date_str=_cdate))
-        except Exception as _ce:
-            print(f"[generate_devis_pdf] cachet error: {_ce}", flush=True)
-
     # v287 : cachet de mention (PAYÉ / LIVRÉ / combiné)
     _ment = (devis_data.get('mention') or '').strip().upper()
     _ment_map = {
