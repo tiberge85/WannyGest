@@ -3249,8 +3249,9 @@ def generate_devis_pdf(devis_data, output_path, logo_path=None, doc_params=None)
             left_sig_elems.append(RLImage(_sig_jpg, width=tw*mm, height=th*mm))
         except Exception: pass
 
-    # Légende compacte : nom — « Signé le … »
-    if sig_data:
+    # Légende « nom — Signé le … » UNIQUEMENT s'il n'y a pas de cachet
+    # (avec cachet, la signature et la fonction sont déjà dans le tampon).
+    if sig_data and not _has_cachet:
         _cap = []
         if signed_by: _cap.append(f"<b>{signed_by}</b>")
         if signed_at: _cap.append(f"<font size='8' color='#666'>Signé le {signed_at}</font>")

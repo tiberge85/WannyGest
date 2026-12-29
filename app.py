@@ -13783,6 +13783,15 @@ def devis_preview(did):
     output = os.path.join(export_dir, f"preview_{devis['reference']}.pdf")
     devis['date'] = devis.get('created_at', '')[:10]
     logo_r = next((os.path.join(BASE_DIR, n) for n in ["logo_ramya.png","logo_wannygest.png"] if os.path.exists(os.path.join(BASE_DIR, n))), None)
+    # v289 : injecter le cachet aussi dans l'APERÇU (identique au téléchargement)
+    try:
+        _cc = _gdb(); _cf = _cachet_fields_for(_cc, devis.get('created_by'), devis.get('cachet_dep')); _cc.close()
+        if _cf:
+            devis['cachet_dep'] = _cf.get('cachet_dep', '')
+            devis['cachet_signataire'] = _cf.get('cachet_signataire', '')
+            devis['cachet_fonction'] = _cf.get('cachet_fonction', '')
+    except Exception as _ce:
+        print("[v289 preview cachet]", _ce, flush=True)
     generate_devis_pdf(devis, output, logo_path=logo_r, doc_params=get_doc_params())
     return send_file(output, as_attachment=False, download_name=f"{devis['reference']}.pdf")
 
