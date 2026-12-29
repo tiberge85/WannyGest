@@ -24,23 +24,34 @@
             <input type="email" id="email" value="{{ email or '' }}" placeholder="client@email.com" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:7px"></div>
     </div>
 
-    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px">
+    <div style="margin-bottom:14px">
         <a href="/devis/pdf/{{ d.id }}" target="_blank" class="btn btn-sm" style="background:#1565c0;color:#fff">📄 Télécharger le PDF</a>
-        <button type="button" class="btn btn-sm" style="background:#25D366;color:#fff" onclick="sendWA()">📲 Envoyer par WhatsApp</button>
-        <button type="button" class="btn btn-sm" style="background:#e8672a;color:#fff" onclick="sendMail()">✉️ Envoyer par e-mail</button>
     </div>
-    <div style="font-size:11px;color:#888;margin-bottom:16px">💡 WhatsApp/e-mail s'ouvre avec un message pré-rempli ; joignez le PDF téléchargé, puis revenez confirmer ci-dessous.</div>
 
+    <!-- E-MAIL : envoi serveur avec le PDF joint automatiquement -->
+    <form method="post" action="/devis/{{ d.id }}/send-email" onsubmit="return prepEmail()"
+          style="background:#fff8f3;border:1px solid #f0d2b4;border-radius:9px;padding:12px 14px;margin-bottom:14px">
+        <input type="hidden" name="client_email" id="se_email">
+        <div style="font-size:13px;font-weight:700;color:#b5541f;margin-bottom:4px">✉️ Envoyer par e-mail — PDF joint automatiquement</div>
+        <div style="font-size:11px;color:#666;margin-bottom:9px">Le PDF part en pièce jointe et le statut passe à « envoyé ». <i>(Nécessite le SMTP configuré dans Admin → SMTP.)</i></div>
+        <button type="submit" class="btn btn-sm" style="background:#e8672a;color:#fff">✉️ Envoyer l'e-mail avec le PDF</button>
+        <a href="#" onclick="sendMail();return false;" style="font-size:11px;color:#888;margin-left:10px">ou ouvrir ma messagerie (sans pièce jointe)</a>
+    </form>
+
+    <!-- WHATSAPP : joindre le PDF manuellement (wa.me ne permet pas la pièce jointe automatique) -->
+    <div style="background:#eefaf0;border:1px solid #bfe6c9;border-radius:9px;padding:12px 14px;margin-bottom:14px">
+        <div style="font-size:13px;font-weight:700;color:#1E8449;margin-bottom:4px">📲 Envoyer par WhatsApp</div>
+        <div style="font-size:11px;color:#666;margin-bottom:9px">WhatsApp ne joint pas le fichier automatiquement : <b>1)</b> téléchargez le PDF ci-dessus, <b>2)</b> ouvrez WhatsApp, <b>3)</b> joignez le PDF dans la discussion.</div>
+        <button type="button" class="btn btn-sm" style="background:#25D366;color:#fff" onclick="sendWA()">📲 Ouvrir WhatsApp</button>
+        <button type="button" class="btn btn-sm btn-outline" onclick="markSent('whatsapp')" style="margin-left:8px">✅ J'ai envoyé → marquer « envoyé »</button>
+    </div>
+
+    <!-- Autre canal -->
     <form method="post" action="/devis/{{ d.id }}/mark-sent" style="border-top:1px solid #eee;padding-top:14px">
         <input type="hidden" name="client_tel" id="f_tel">
         <input type="hidden" name="client_email" id="f_email">
-        <label style="font-size:12px;font-weight:600;color:#555">Canal d'envoi utilisé</label>
-        <select name="channel" style="padding:8px;border:1.5px solid #ddd;border-radius:7px;margin:0 8px">
-            <option value="whatsapp">WhatsApp</option>
-            <option value="email">E-mail</option>
-            <option value="manuel">Remis en main propre / autre</option>
-        </select>
-        <button type="submit" class="btn" style="background:#2e7d32;color:#fff" onclick="document.getElementById('f_tel').value=document.getElementById('tel').value;document.getElementById('f_email').value=document.getElementById('email').value">✅ Confirmer l'envoi (passer en « envoyé »)</button>
+        <input type="hidden" name="channel" value="manuel">
+        <button type="submit" class="btn btn-sm btn-outline" onclick="document.getElementById('f_tel').value=document.getElementById('tel').value;document.getElementById('f_email').value=document.getElementById('email').value">Remis en main propre → marquer « envoyé »</button>
     </form>
 </div></div>
 
@@ -61,6 +72,20 @@ function sendMail(){
     if(!e){ alert("Renseignez l'e-mail du client."); return; }
     var sub=encodeURIComponent("Proforma {{ d.reference }} — {{ company }}");
     window.location.href='mailto:'+e+'?subject='+sub+'&body='+encodeURIComponent(_msg());
+}
+function prepEmail(){
+    var e=document.getElementById('email').value.trim();
+    if(!e){ alert("Renseignez l'e-mail du client."); return false; }
+    document.getElementById('se_email').value=e;
+    return true;
+}
+function markSent(channel){
+    var f=document.createElement('form'); f.method='post'; f.action='/devis/{{ d.id }}/mark-sent';
+    function add(n,v){ var i=document.createElement('input'); i.type='hidden'; i.name=n; i.value=v; f.appendChild(i); }
+    add('channel', channel);
+    add('client_tel', document.getElementById('tel').value);
+    add('client_email', document.getElementById('email').value);
+    document.body.appendChild(f); f.submit();
 }
 </script>
 {% endblock %}

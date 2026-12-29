@@ -13144,10 +13144,22 @@ def _delete_user_signature(user_id):
 
 # ===================== CACHETS NUMÉRIQUES PAR DÉPARTEMENT (v287) =====================
 CACHET_DEPARTEMENTS = [
-    'Direction Générale', 'Comptabilité', 'Commercial', 'Centre Technique',
-    'Moyens Généraux', 'Ressources Humaines', 'Informatique',
+    'Administration Générale', 'Direction Générale', 'Comptabilité', 'Commercial',
+    'Centre Technique', 'Moyens Généraux', 'Ressources Humaines', 'Informatique',
     'Contrôle Qualité', 'Livraison',
 ]
+
+# v288 : si l'utilisateur n'a pas de « Département » renseigné, on déduit le cachet de son RÔLE.
+CACHET_ROLE_DEPT = {
+    'admin': 'Administration Générale', 'administrateur': 'Administration Générale',
+    'dg': 'Direction Générale', 'directeur': 'Direction Générale',
+    'commercial': 'Commercial', 'responsable_commercial': 'Commercial',
+    'comptable': 'Comptabilité', 'comptabilite': 'Comptabilité',
+    'rh': 'Ressources Humaines',
+    'informatique': 'Informatique', 'informaticien': 'Informatique', 'it': 'Informatique',
+    'moyens_generaux': 'Moyens Généraux',
+    'technicien': 'Centre Technique', 'responsable_technique': 'Centre Technique',
+}
 
 def _ensure_cachets(conn):
     """v287 : table de config des cachets par département + colonnes de cachet/mention
@@ -13191,14 +13203,23 @@ def _cachet_fields_for(conn, created_by=None, override_dep=None):
     try:
         _ensure_cachets(conn)
         dep = (override_dep or '').strip()
+        _role = ''
         if not dep and created_by:
-            r = conn.execute("SELECT department FROM users WHERE id=?", (created_by,)).fetchone()
-            if r and r[0]:
-                dep = (r[0] or '').strip()
+            r = conn.execute("SELECT department, role FROM users WHERE id=?", (created_by,)).fetchone()
+            if r:
+                dep = (r['department'] or '').strip()
+                _role = (r['role'] or '').strip().lower()
+        # v288 : pas de département → déduire du rôle (ex. administrateur → Administration Générale)
+        if not dep and _role:
+            dep = CACHET_ROLE_DEPT.get(_role, '')
         if not dep:
             return {}
         # correspondance souple avec la liste configurée (accents/casse)
         def _n(s): return ''.join(ch for ch in (s or '').lower() if ch.isalnum())
+        # alias : « administrateur » / « administration » → Administration Générale
+        _al = _n(dep)
+        if _al in ('administrateur', 'admin', 'administration'):
+            dep = 'Administration Générale'
         row = conn.execute("SELECT departement, signataire_nom, signataire_fonction, COALESCE(actif,1) FROM cachets_departements").fetchall()
         match = None
         for rr in row:
@@ -13343,6 +13364,70 @@ def devis_mark_sent(did):
         _proforma_log(did, 'Envoi', f"Envoyé au client via {channel} ({_to})")
     except Exception: pass
     flash(f"✅ {ref} marqué « envoyé » (via {channel}).", "success")
+    return redirect('/devis?statut=envoye')
+
+
+def _render_devis_pdf_file(did):
+    """v288 : génère le PDF d'un devis/proforma (avec cachet) dans un fichier.
+    Retourne (chemin, reference, devis_dict) ou (None, None, None)."""
+    devis = get_devis_by_id(did)
+    if not devis:
+        return None, None, None
+    export_dir = os.path.join(app.config['UPLOAD_FOLDER'], 'devis')
+    os.makedirs(export_dir, exist_ok=True)
+    output = os.path.join(export_dir, f"{devis['reference']}.pdf")
+    devis['date'] = (devis.get('created_at') or '')[:10]
+    devis.setdefault('tva_active', devis.get('tva_active') or False)
+    devis.setdefault('tva_rate', devis.get('tva_rate') or 18)
+    devis.setdefault('tva_amount', devis.get('tva_amount') or 0)
+    if not devis.get('redacteur'):
+        u = get_user_by_id(devis.get('created_by')) if devis.get('created_by') else None
+        devis['redacteur'] = u['full_name'] if u else ''
+    try:
+        _cc = _gdb(); _cf = _cachet_fields_for(_cc, devis.get('created_by'), devis.get('cachet_dep')); _cc.close()
+        if _cf:
+            devis['cachet_dep'] = _cf.get('cachet_dep', '')
+            devis['cachet_signataire'] = _cf.get('cachet_signataire', '')
+            devis['cachet_fonction'] = _cf.get('cachet_fonction', '')
+    except Exception: pass
+    logo_r = next((os.path.join(BASE_DIR, n) for n in ["logo_ramya.png","logo_wannygest.png"] if os.path.exists(os.path.join(BASE_DIR, n))), None)
+    generate_devis_pdf(devis, output, logo_path=logo_r, doc_params=get_doc_params())
+    return output, devis['reference'], devis
+
+
+@app.route('/devis/<int:did>/send-email', methods=['POST'])
+@permission_required('proforma_edit')
+def devis_send_email(did):
+    """v288 : envoi e-mail du devis/proforma AVEC le PDF en pièce jointe (via SMTP configuré),
+    puis passage au statut « envoyé »."""
+    email = (request.form.get('client_email', '') or '').strip()
+    if not email:
+        flash("Renseignez l'e-mail du client.", "error")
+        return redirect(f'/devis/{did}/envoyer')
+    path, ref, d = _render_devis_pdf_file(did)
+    if not path:
+        flash("Document introuvable.", "error"); return redirect('/devis')
+    company = get_doc_params().get('company_name', 'RAMYA TECHNOLOGIE & INNOVATION')
+    _kind = 'proforma' if (d.get('doc_type') == 'proforma') else 'devis'
+    subject = f"{_kind.capitalize()} {ref} — {company}"
+    body = (f"Bonjour,\n\nVeuillez trouver ci-joint notre {_kind} {ref}"
+            + (f" — {d.get('objet')}" if d.get('objet') else "") + ".\n"
+            f"Montant : {float(d.get('total_ttc') or 0):,.0f} FCFA.\n\nCordialement,\n{company}")
+    ok, err = _send_email_with_attachment(email, subject, body, path, f"{ref}.pdf")
+    if not ok:
+        flash(f"❌ Envoi e-mail impossible ({err}). Configurez le SMTP (Admin → SMTP), "
+              "ou utilisez WhatsApp en joignant le PDF téléchargé.", "error")
+        return redirect(f'/devis/{did}/envoyer')
+    conn = _gdb(); _ensure_devis_creator_sig(conn)
+    _cols = [c[1] for c in conn.execute("PRAGMA table_info(devis)").fetchall()]
+    sets = ["status='envoye'", "sent_at=datetime('now')", "sent_channel='email'", "sent_to=?"]; params = [email]
+    if 'client_email' in _cols: sets.append("client_email=?"); params.append(email)
+    params.append(did)
+    conn.execute("UPDATE devis SET %s WHERE id=?" % ', '.join(sets), params)
+    conn.commit(); conn.close()
+    try: _proforma_log(did, 'Envoi', f"E-mail avec PDF envoyé à {email}")
+    except Exception: pass
+    flash(f"✅ {ref} envoyé par e-mail à {email} (PDF en pièce jointe) et marqué « envoyé ».", "success")
     return redirect('/devis?statut=envoye')
 
 
