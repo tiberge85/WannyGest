@@ -3168,7 +3168,12 @@ def generate_devis_pdf(devis_data, output_path, logo_path=None, doc_params=None)
     signed_by = devis_data.get('signed_by', '') or ''
     signed_at = devis_data.get('signed_at', '') or ''
     signed_role = devis_data.get('signed_role', '') or ''
-    
+    # v288 : à défaut de signature de validation, afficher la SIGNATURE DU CRÉATEUR (v286)
+    if not sig_data and (devis_data.get('creator_signature') or ''):
+        sig_data = devis_data.get('creator_signature') or ''
+        signed_by = signed_by or devis_data.get('creator_signed_by') or devis_data.get('redacteur') or ''
+        signed_at = signed_at or devis_data.get('creator_signed_at') or ''
+
     left_sig_elems = [Paragraph("<i>Signature autorisée</i>",
             ParagraphStyle('sigL', fontSize=10, fontName='Helvetica-Oblique'))]
     
