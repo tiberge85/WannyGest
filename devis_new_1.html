@@ -1,0 +1,590 @@
+{% extends "base.html" %}
+{% block title %}WannyGest - Nouveau devis{% endblock %}
+{% block content %}
+<div class="page-header"><h1>📝 Nouveau devis / proforma</h1></div>
+
+<div style="background:#eef6f4;border:1px solid #cfe0db;border-radius:9px;padding:12px 14px;margin-bottom:14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+    <div style="font-size:13px;color:#1A7A6D;flex:1;min-width:220px">
+        <b>📄 Monter la proforma depuis un fichier Word</b><br>
+        <span style="font-size:11px;color:#666">Déposez un <b>.docx</b> contenant un tableau avec les colonnes <b>Désignation</b>, <b>Quantité</b> et <b>Prix unitaire</b> — les lignes se chargent automatiquement (vous ajustez ensuite).</span>
+    </div>
+    <form method="post" action="/devis/import-word" enctype="multipart/form-data" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <input type="file" name="word_file" accept=".docx" required style="font-size:12px;max-width:230px">
+        <button type="submit" class="btn btn-sm" style="background:#1A7A6D;color:#fff">⬆️ Importer</button>
+    </form>
+</div>
+
+<div class="card"><div class="card-body">
+<form method="post" id="devisForm" onsubmit="var b=this.querySelector('button[type=submit]'); if(b){setTimeout(function(){b.disabled=true;b.textContent='⏳ Création…';},0);} return true;">
+    <div class="form-row">
+        <div class="form-group"><label>Type de document</label>
+            <select name="doc_type">
+                <option value="devis">Devis</option>
+                <option value="proforma">Proforma</option>
+            </select></div>
+        <div class="form-group"><label>Contact commercial <span style="font-size:10px;color:#888">(émis par vous)</span></label>
+            <input type="text" name="contact_commercial" id="contactCom" value="{{ default_commercial or '' }}" placeholder="Nom du commercial"></div>
+    </div>
+
+    {# v179 : Durée de validité de la proforma / du devis #}
+    <div class="form-row">
+        <div class="form-group"><label>⏳ Durée de validité</label>
+            <select name="validity_days" id="validitySel" onchange="onValidityChange()">
+                {% set _dv = default_validity|default(30) %}
+                {% for _d in [7,15,30,45,60,90] %}
+                <option value="{{ _d }}" {% if _dv == _d %}selected{% endif %}>{{ _d }} jours{% if _dv == _d %} (par défaut){% endif %}</option>
+                {% endfor %}
+                <option value="custom" {% if _dv not in [7,15,30,45,60,90] %}selected{% endif %}>Personnalisé…</option>
+            </select>
+        </div>
+        <div class="form-group" id="validityCustomWrap" style="display:none"><label>Nombre de jours</label>
+            <input type="number" name="validity_days_custom" id="validityCustom" min="1" max="365" placeholder="Ex: 20"></div>
+        <div class="form-group"><label>Date d'expiration <span style="font-size:10px;color:#888">(calculée)</span></label>
+            <input type="text" id="expiryPreview" readonly style="background:#f5f7f6;color:#1A7A6D;font-weight:600" value="—"></div>
+    </div>
+
+    <!-- Sélection client enregistré avec auto-remplissage complet -->
+    <div class="form-group">
+        <label>Client enregistré <span style="font-size:10px;color:#888">(sélectionnez pour auto-remplir)</span></label>
+        <input type="text" id="clientSearch" placeholder="🔍 Rechercher par code client ou nom…" oninput="filterClientSelect()" style="width:100%;margin-bottom:6px;padding:7px;border:1.5px solid #1A7A6D;border-radius:6px;font-size:13px">
+        <select name="client_id" id="clientSel" onchange="fillClient()">
+            <option value="">— Saisir manuellement —</option>
+            {% for c in clients|sort(attribute='name') %}
+                <option value="{{ c.id }}"
+                    data-name="{{ c.name }}"
+                    data-code="{{ c.client_code or '' }}"
+                    data-contact="{{ c.contact_name or '' }}"
+                    data-tel="{{ c.tel or '' }}"
+                    data-email="{{ c.email or '' }}"
+                    data-address="{{ c.address or '' }}"
+                    data-status="{{ c.client_status or c.type or '' }}"
+                    data-tier="{{ c.categorie_tarif or '' }}">
+                    {% if c.client_code %}[{{ c.client_code }}] {% endif %}{{ c.name }}{% if c.contact_name %} — {{ c.contact_name }}{% endif %}
+                </option>
+            {% endfor %}
+        </select>
+    </div>
+
+    <!-- Info client récupérée automatiquement -->
+    <div id="clientInfo" style="display:none;margin-bottom:12px;padding:10px 12px;background:#f0fff4;border:1px solid #c8e6c9;border-radius:8px;font-size:12px">
+        <div style="font-weight:700;color:#2e7d32;margin-bottom:4px">✅ Informations client récupérées</div>
+        <div id="cInfoText" style="color:#555"></div>
+    </div>
+
+    <div class="form-row">
+        <div class="form-group" style="flex:2"><label>Nom du client *</label>
+            <input type="text" name="client_name" id="cn" required></div>
+        <div class="form-group"><label>Code client</label>
+            <input type="text" name="client_code" id="cc" placeholder="C XXX" style="font-family:monospace;font-weight:700;color:#1a7a6d"></div>
+    </div>
+    <div class="form-row">
+        <div class="form-group"><label>Téléphone</label><input type="text" name="client_tel" id="cTel" placeholder="(récupéré)"></div>
+        <div class="form-group"><label>Email</label><input type="email" name="client_email" id="cEmail" placeholder="(récupéré)"></div>
+    </div>
+    <div class="form-group"><label>Adresse</label><input type="text" name="client_address" id="cAddr" placeholder="(récupérée)"></div>
+
+    <div class="form-group"><label>Objet *</label><input type="text" name="objet" required placeholder="Ex: FOURNITURE ET INSTALLATION DE VIDEO-SURVEILLANCE"></div>
+
+    <div class="form-group" style="background:#f2f7f6;border:1px solid #cfe4df;border-radius:8px;padding:10px 12px">
+        <label style="font-weight:700;color:#1A7A6D">🧩 Modèle prédéfini (type de système)</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px">
+            <select id="predefSel" style="flex:1;min-width:220px;padding:8px 11px;border:1.5px solid #ddd;border-radius:7px;font-size:13px">
+                <option value="">— Choisir un type de système —</option>
+                <optgroup label="Modèles standards" id="predefStd"></optgroup>
+                <optgroup label="Mes modèles enregistrés" id="predefSaved"></optgroup>
+            </select>
+            <button type="button" class="btn btn-outline btn-sm" onclick="applyPredef()">➕ Charger le modèle</button>
+        </div>
+        <small style="color:#888;font-size:10px">Pré-remplit les lignes de base du devis — vous pouvez en retirer (×) ou en ajouter ensuite. Ajustez les prix.</small>
+    </div>
+    <script type="application/json" id="savedTplData">[{% for t in templates or [] %}{"id":{{ t.id }},"name":{{ t.name|tojson }},"category":{{ (t.category or '')|tojson }},"items":{{ t.items_json or '[]' }}}{{ "," if not loop.last }}{% endfor %}]</script>
+
+    <h3 style="color:#1a3a5c;margin:16px 0 10px;font-size:15px">📦 Articles</h3>
+    {% if catalog_items %}
+    {# v173b : recherche fiable (type-ahead + liste cliquable) au lieu du menu déroulant #}
+    <div style="margin-bottom:10px;background:#f8faf9;padding:8px 12px;border-radius:8px;font-size:12px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <strong>📋 Catalogue :</strong>
+            <div style="position:relative;flex:1;min-width:240px">
+                <input type="text" id="catSearch" placeholder="Tapez le nom d'un article…" autocomplete="off"
+                       style="width:100%;padding:6px 8px;border:1px solid #ddd;border-radius:6px;font-size:12px">
+                <div id="catList" style="display:none;position:absolute;z-index:50;left:0;right:0;top:100%;background:#fff;border:1px solid #ccc;border-radius:6px;max-height:240px;overflow:auto;box-shadow:0 4px 12px rgba(0,0,0,.12)"></div>
+            </div>
+            <span id="tierBadge" style="font-size:11px;font-weight:700;color:#1a7a6d;background:#e3f2fd;padding:3px 8px;border-radius:10px">Prix : Particulier</span>
+        </div>
+        <div style="font-size:10px;color:#888;margin-top:4px">Tapez le nom, choisissez dans la liste → une ligne s'ajoute avec le prix selon le type de client.</div>
+    </div>
+    <script type="application/json" id="catData">
+        [{% for a in catalog_items %}{"id":{{ loop.index0 }},"label":{{ (a.designation ~ ' — Part ' ~ '{:,.0f}'.format(a.pp|float) ~ ' / PME ' ~ '{:,.0f}'.format(a.ppme|float) ~ ' / GE ' ~ '{:,.0f}'.format(a.pge|float) ~ ' F')|tojson }},"designation":{{ a.designation|tojson }},"pp":{{ a.pp|float }},"ppme":{{ a.ppme|float }},"pge":{{ a.pge|float }},"pu":{{ a.pu|float }},"ref":{{ (a.reference or '')|tojson }}}{{ "," if not loop.last }}{% endfor %}]
+    </script>
+    {% endif %}
+    <div id="items">
+        <div class="item-row" style="display:flex;gap:6px;margin-bottom:8px;align-items:end;flex-wrap:wrap">
+            <div style="flex:3"><label style="font-size:11px">Désignation</label><input type="text" name="item_1_designation" id="desig_1" required placeholder="Ex: CAMERA FIXE ANALOGIQUE" list="stockList"></div>
+            <div style="flex:2"><label style="font-size:11px">Détail</label><input type="text" name="item_1_detail" id="detail_1" placeholder="HYBRID LIGHT"></div>
+            <div style="flex:0 0 60px"><label style="font-size:11px">Qté</label><input type="number" name="item_1_qty" value="1" min="1"></div>
+            <div style="flex:0 0 100px"><label style="font-size:11px">Prix unit.</label><input type="number" name="item_1_prix" id="prix_1" step="1" value="0"></div>
+            <div style="flex:0 0 80px"><label style="font-size:11px">Remise</label><input type="number" name="item_1_remise" value="0"></div>
+            <div style="flex:0 0 110px"><label style="font-size:11px">Prix total</label><div class="line-total" style="font-weight:700;color:#1a3a5c;padding:9px 6px;text-align:right;background:#f4f7f6;border-radius:7px">0 F</div></div>
+        </div>
+    </div>
+    <datalist id="stockList">{% for s in stock_items %}<option value="{{ s.name }}">{% endfor %}</datalist>
+    <button type="button" class="btn btn-outline btn-sm" onclick="addItem()" style="margin-bottom:14px">+ Ajouter une ligne</button>
+
+    <div class="form-row">
+        <div class="form-group"><label>Main d'œuvre (FCFA)</label><input type="number" name="main_oeuvre" step="1" value="0"></div>
+        <div class="form-group"><label>Petites fournitures</label><input type="number" name="petites_fournitures" step="1" value="0"></div>
+        <div class="form-group">
+            <label>Remise globale</label>
+            <div style="display:grid;grid-template-columns:2fr 3fr;gap:6px">
+                {# v155 : Remise en pourcentage (prioritaire si saisi) #}
+                <input type="number" name="remise_pct" step="0.1" min="0" max="100" placeholder="% (ex: 5)" 
+                    title="Remise en pourcentage — prioritaire sur le montant fixe"
+                    style="background:#fff8e1;border-color:#f29f2f">
+                <input type="number" name="remise" step="1" value="0" placeholder="Montant fixe (XOF)">
+            </div>
+            <small style="color:#888;font-size:10px">💡 Saisir un % (recommandé) OU un montant fixe. Le % a la priorité.</small>
+        </div>
+    </div>
+    <div class="form-row" style="align-items:end;background:#fff8ed;padding:10px;border-radius:8px;border:1px solid #ffe4b5">
+        <div class="form-group" style="flex:0 0 auto">
+            <label style="display:flex;gap:6px;align-items:center;cursor:pointer;font-weight:700;color:#e8672a">
+                <input type="checkbox" name="tva_active" value="1" id="tvaCheck" onchange="document.getElementById('tvaRateWrap').style.display=this.checked?'':'none'">
+                Appliquer la TVA
+            </label>
+        </div>
+        <div class="form-group" id="tvaRateWrap" style="display:none;flex:0 0 140px">
+            <label>Taux TVA (%)</label>
+            <input type="number" name="tva_rate" value="{{ tva_default|default(18) }}" step="0.5" min="0" max="50">
+        </div>
+        <div class="form-group" style="flex:1;font-size:11px;color:#888">
+            💡 Taux de TVA par défaut : {{ tva_default|default(18) }} %. Cochez la case pour l'ajouter automatiquement au Total TTC.
+        </div>
+    </div>
+    <div class="form-group"><label>Notes</label><textarea name="notes" rows="2" style="width:100%;padding:8px 11px;border:1.5px solid #ddd;border-radius:7px;font-size:13px" placeholder="Conditions, délais..."></textarea></div>
+
+    {# v161 : cumul des montants calculé en direct #}
+    <div id="liveTotaux" style="background:#1A7A6D;color:#fff;border-radius:10px;padding:12px 16px;margin-top:14px;display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;font-size:13px">
+        <div><div style="font-size:10px;opacity:.85;text-transform:uppercase">Total pièces HT</div><div id="lt_pieces" style="font-weight:800;font-size:16px">0 F</div></div>
+        <div><div style="font-size:10px;opacity:.85;text-transform:uppercase">Main d'œuvre</div><div id="lt_mo" style="font-weight:800;font-size:16px">0 F</div></div>
+        <div><div style="font-size:10px;opacity:.85;text-transform:uppercase">Remise</div><div id="lt_remise" style="font-weight:800;font-size:16px">0 F</div></div>
+        <div><div style="font-size:10px;opacity:.85;text-transform:uppercase">TVA</div><div id="lt_tva" style="font-weight:800;font-size:16px">0 F</div></div>
+        <div style="background:rgba(255,255,255,.15);border-radius:6px;padding:4px 8px"><div style="font-size:10px;opacity:.95;text-transform:uppercase">Total TTC</div><div id="lt_ttc" style="font-weight:900;font-size:19px">0 F</div></div>
+    </div>
+
+    {# v180 : estimation de marge en direct (coûts catalogue) #}
+    <div id="liveMarge" style="background:#0f5d52;color:#fff;border-radius:10px;padding:10px 16px;margin-top:8px;display:none;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;font-size:13px">
+        <div><div style="font-size:10px;opacity:.85;text-transform:uppercase">Coût matériel (catalogue)</div><div id="lm_cost" style="font-weight:800;font-size:16px">0 F</div></div>
+        <div><div style="font-size:10px;opacity:.85;text-transform:uppercase">Marge (HT)</div><div id="lm_marge" style="font-weight:800;font-size:16px">0 F</div></div>
+        <div style="background:rgba(255,255,255,.15);border-radius:6px;padding:4px 8px"><div style="font-size:10px;opacity:.95;text-transform:uppercase">Marge %</div><div id="lm_pct" style="font-weight:900;font-size:18px">—</div></div>
+        <div style="font-size:10px;opacity:.9;align-self:center" id="lm_hint">Seuil min. {{ '%.0f'|format(proforma_min_margin()) }} %</div>
+    </div>
+
+    <input type="hidden" name="creator_signature" id="creatorSig" value="">
+    <div id="sigGate" style="margin-top:16px;padding:12px 14px;border:1.5px solid #f0c36d;background:#fff8e1;border-radius:9px">
+        <div style="font-weight:700;color:#8a6d3b;font-size:13px;margin-bottom:6px">✍️ Signature obligatoire du créateur</div>
+        {% if user_signature %}
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+            <span id="sigState" style="font-size:12px;color:#c53030;font-weight:600">⚠️ Document non signé — apposez votre signature avant d'enregistrer.</span>
+            <button type="button" id="sigApplyBtn" class="btn btn-sm" style="background:#2e7d32;color:#fff" onclick="applyCreatorSig()">✍️ Apposer ma signature</button>
+            <img id="sigImg" src="{{ user_signature }}" alt="signature" style="display:none;max-height:46px;max-width:160px;background:#fff;border:1px solid #cfe0db;border-radius:4px;padding:2px">
+        </div>
+        {% else %}
+        <div style="font-size:12px;color:#c53030">
+            Vous n'avez pas encore de signature enregistrée. <a href="/my/signature" target="_blank" style="font-weight:700">Enregistrez votre signature ici</a>, puis revenez créer le document.
+        </div>
+        {% endif %}
+    </div>
+    <div style="display:flex;gap:10px;margin-top:12px">
+        <a href="/devis" class="btn btn-outline">Annuler</a>
+        <button type="submit" id="devisSubmitBtn" class="btn btn-orange" style="flex:1"{% if not user_signature %} disabled{% endif %}>📝 Créer le document</button>
+    </div>
+</form></div></div>
+<script>
+{% if user_signature %}
+window.applyCreatorSig = function(){
+    var el=document.getElementById('creatorSig'); if(el) el.value={{ user_signature|tojson }};
+    var st=document.getElementById('sigState'); if(st){ st.innerHTML='✅ Document signé par vous'; st.style.color='#2e7d32'; }
+    var im=document.getElementById('sigImg'); if(im) im.style.display='inline-block';
+    var b=document.getElementById('sigApplyBtn'); if(b){ b.textContent='✅ Signé'; b.disabled=true; b.style.background='#9e9e9e'; }
+    var sb=document.getElementById('devisSubmitBtn'); if(sb) sb.disabled=false;
+};
+{% endif %}
+(function(){
+    var f=document.getElementById('devisForm'); if(!f) return;
+    f.addEventListener('submit', function(e){
+        var sig=document.getElementById('creatorSig');
+        if(!sig || !sig.value){
+            e.preventDefault();
+            alert("✍️ Vous devez apposer votre signature avant d'enregistrer le document.");
+            return false;
+        }
+    }, true);
+})();
+</script>
+<script>
+// v161 : cumul des montants en direct
+(function(){
+    function num(el){ var v = el ? parseFloat(el.value) : 0; return isNaN(v) ? 0 : v; }
+    function fmt(n){ return Math.round(n).toLocaleString('fr-FR').replace(/ /g,' ') + ' F'; }
+    function byName(row, suffix){ return row.querySelector('input[name$="'+suffix+'"]'); }
+    function recalc(){
+        var totalHt = 0;
+        document.querySelectorAll('#items .item-row').forEach(function(row){
+            var q = num(byName(row,'_qty')), p = num(byName(row,'_prix')), r = num(byName(row,'_remise'));
+            var lineTot = q*p - r;
+            totalHt += lineTot;
+            var lt = row.querySelector('.line-total');
+            if(lt){ lt.textContent = fmt(lineTot); }
+        });
+        var mo = num(document.querySelector('input[name="main_oeuvre"]'));
+        var pf = num(document.querySelector('input[name="petites_fournitures"]'));
+        var pct = num(document.querySelector('input[name="remise_pct"]'));
+        var remFixe = num(document.querySelector('input[name="remise"]'));
+        var remise = pct > 0 ? Math.round((totalHt + mo + pf) * pct / 100) : remFixe;
+        var baseHt = totalHt + mo;
+        var tvaOn = document.getElementById('tvaCheck') && document.getElementById('tvaCheck').checked;
+        var rate = num(document.querySelector('input[name="tva_rate"]')); if (!rate && rate !== 0) rate = {{ tva_default|default(18) }};
+        var tva = tvaOn ? Math.round((baseHt - remise) * rate / 100) : 0;
+        var ttc = baseHt + pf - remise + tva;
+        document.getElementById('lt_pieces').textContent = fmt(totalHt);
+        document.getElementById('lt_mo').textContent = fmt(mo);
+        document.getElementById('lt_remise').textContent = remise ? '- ' + fmt(remise) : '0 F';
+        document.getElementById('lt_tva').textContent = fmt(tva);
+        document.getElementById('lt_ttc').textContent = fmt(ttc);
+
+        // v180 : estimation de marge (coûts catalogue)
+        try {
+            var costTotal = 0, known = false;
+            document.querySelectorAll('#items .item-row').forEach(function(row){
+                var q = num(byName(row,'_qty'));
+                var des = (byName(row,'_designation')||{}).value || '';
+                var det = (byName(row,'_detail')||{}).value || '';
+                var c = _costLookup(des, det);
+                if (c !== null) { known = true; costTotal += q * c; }
+            });
+            var box = document.getElementById('liveMarge');
+            if (known && box) {
+                box.style.display = 'grid';
+                var saleHt = totalHt + mo - remise;
+                var marge = saleHt - costTotal;
+                var pct = saleHt > 0 ? (marge / saleHt * 100) : 0;
+                document.getElementById('lm_cost').textContent = fmt(costTotal);
+                document.getElementById('lm_marge').textContent = fmt(marge);
+                document.getElementById('lm_pct').textContent = (saleHt>0? pct.toFixed(1):'—') + ' %';
+                var below = saleHt>0 && pct < MIN_MARGIN;
+                box.style.background = below ? '#8a1f1f' : '#0f5d52';
+                document.getElementById('lm_hint').textContent = below
+                    ? ('⚠️ sous le seuil de ' + MIN_MARGIN + ' %') : ('✅ seuil min. ' + MIN_MARGIN + ' %');
+            } else if (box) { box.style.display = 'none'; }
+        } catch(e){}
+    }
+    var form = document.querySelector('form');
+    if (form) form.addEventListener('input', recalc);
+    window._recalcDevis = recalc;
+    recalc();
+})();
+// v180 : table des coûts catalogue (par désignation et référence) pour l'estimation de marge
+var MIN_MARGIN = {{ '%.0f'|format(proforma_min_margin()) }};
+var _COST_DES = {}, _COST_REF = {};
+(function(){
+    try {
+        var data = JSON.parse(document.getElementById('catData').textContent || '[]');
+        data.forEach(function(a){
+            var pu = parseFloat(a.pu||0)||0;
+            if (a.designation) _COST_DES[(a.designation+'').trim().toLowerCase()] = pu;
+            if (a.ref) _COST_REF[(a.ref+'').trim().toLowerCase()] = pu;
+        });
+    } catch(e){}
+})();
+function _costLookup(des, det){
+    var d = (det||'').trim().toLowerCase(), g = (des||'').trim().toLowerCase();
+    if (d && _COST_REF[d] !== undefined) return _COST_REF[d];
+    if (g && _COST_DES[g] !== undefined) return _COST_DES[g];
+    if (d && _COST_DES[d] !== undefined) return _COST_DES[d];
+    return null;
+}
+</script>
+<script>
+let itemCount = 1;
+function addItem() {
+    itemCount++;
+    const html = `<div class="item-row" style="display:flex;gap:6px;margin-bottom:8px;align-items:end;flex-wrap:wrap">
+        <div style="flex:3"><input type="text" name="item_${itemCount}_designation" id="desig_${itemCount}" required placeholder="Désignation" list="stockList"></div>
+        <div style="flex:2"><input type="text" name="item_${itemCount}_detail" id="detail_${itemCount}" placeholder="Détail"></div>
+        <div style="flex:0 0 60px"><input type="number" name="item_${itemCount}_qty" value="1" min="1"></div>
+        <div style="flex:0 0 100px"><input type="number" name="item_${itemCount}_prix" id="prix_${itemCount}" step="1" value="0"></div>
+        <div style="flex:0 0 80px"><input type="number" name="item_${itemCount}_remise" value="0"></div>
+        <div style="flex:0 0 110px"><div class="line-total" style="font-weight:700;color:#1a3a5c;padding:9px 6px;text-align:right;background:#f4f7f6;border-radius:7px">0 F</div></div>
+        <button type="button" onclick="this.closest('.item-row').remove(); if(window._recalcDevis)window._recalcDevis();" style="background:none;border:none;color:#c53030;cursor:pointer;font-size:18px;padding:4px">×</button>
+    </div>`;
+    document.getElementById('items').insertAdjacentHTML('beforeend', html);
+    if (window._recalcDevis) window._recalcDevis(); // v161 : maj cumul à l'ajout d'une ligne
+}
+// v161 : recherche client par code/nom — sélectionne le client correspondant
+function filterClientSelect(){
+    var q = (document.getElementById('clientSearch').value || '').trim().toLowerCase();
+    if(!q) return;
+    var sel = document.getElementById('clientSel');
+    for(var i=0;i<sel.options.length;i++){
+        var o = sel.options[i];
+        var code = (o.getAttribute('data-code')||'').toLowerCase();
+        var name = (o.getAttribute('data-name')||'').toLowerCase();
+        if((code && (code===q || code.indexOf(q)===0)) || (name && name.indexOf(q)>=0)){
+            sel.value = o.value; fillClient(); break;
+        }
+    }
+}
+// v172 : palier de prix selon le type (statut) du client sélectionné
+function _clientTier(){
+    var sel=document.getElementById('clientSel');var st='';var tier='';
+    if(sel&&sel.value){var o=sel.options[sel.selectedIndex];st=(o.getAttribute('data-status')||'').toLowerCase();tier=(o.getAttribute('data-tier')||'').toLowerCase();}
+    // v188 : catégorie tarifaire explicite du client (prioritaire)
+    if(tier==='grande_entreprise') return {key:'pge',label:'Grande Entreprise'};
+    if(tier==='pme') return {key:'ppme',label:'PME'};
+    if(tier==='particulier') return {key:'pp',label:'Particulier'};
+    // fallback : ancien champ statut
+    if(st.indexOf('gros')>-1||st.indexOf('grande')>-1) return {key:'pge',label:'Grande Entreprise'};
+    if(st.indexOf('entreprise')>-1) return {key:'ppme',label:'PME'};
+    if(st.indexOf('particulier')>-1) return {key:'pp',label:'Particulier'};
+    return {key:'pp',label:'Particulier (défaut)'};
+}
+function updateTierBadge(){var b=document.getElementById('tierBadge');if(b)b.textContent='Prix : '+_clientTier().label;}
+// v173b : ajoute une ligne pré-remplie depuis un article du catalogue
+function pickCatalogArticle(art){
+    if(!art) return;
+    var tier = _clientTier().key;
+    var price = parseFloat(art[tier] || art.pp || art.pu || 0) || 0;
+    var lastDesig = document.getElementById('desig_' + itemCount);
+    if (lastDesig && lastDesig.value) { addItem(); lastDesig = document.getElementById('desig_' + itemCount); }
+    if (lastDesig) {
+        lastDesig.value = art.designation;
+        var detail = document.getElementById('detail_' + itemCount);
+        if (detail && art.ref) detail.value = art.ref;
+        var prix = document.getElementById('prix_' + itemCount);
+        if (prix) prix.value = price;
+    }
+    if (window._recalcDevis) window._recalcDevis();
+}
+// Recherche type-ahead fiable (input + liste cliquable)
+(function(){
+    var input=document.getElementById('catSearch');
+    var list=document.getElementById('catList');
+    if(!input||!list) return;
+    var data=[]; try{ data=JSON.parse(document.getElementById('catData').textContent||'[]'); }catch(e){ data=[]; }
+    function render(q){
+        q=(q||'').toLowerCase().trim();
+        var items=data.filter(function(it){return !q||(it.label||'').toLowerCase().indexOf(q)>-1;}).slice(0,80);
+        if(!items.length){ list.innerHTML='<div style="padding:8px;color:#888">Aucun résultat</div>'; }
+        else { list.innerHTML=items.map(function(it){
+            return '<div class="cat-opt" data-id="'+it.id+'" style="padding:7px 10px;cursor:pointer;border-bottom:1px solid #f0f0f0">'+it.label+'</div>';
+        }).join(''); }
+        list.style.display='block';
+        Array.prototype.forEach.call(list.querySelectorAll('.cat-opt'),function(el){
+            el.addEventListener('mousedown',function(ev){
+                ev.preventDefault();
+                var id=this.getAttribute('data-id');
+                var it=data.filter(function(d){return String(d.id)===String(id);})[0];
+                pickCatalogArticle(it);
+                input.value=''; list.style.display='none';
+            });
+        });
+    }
+    input.addEventListener('input',function(){ render(this.value); });
+    input.addEventListener('focus',function(){ render(this.value); });
+    input.addEventListener('blur',function(){ setTimeout(function(){ list.style.display='none'; },180); });
+})();
+
+// ==== Auto-remplissage complet quand un client est sélectionné ====
+function fillClient() {
+    var sel = document.getElementById('clientSel');
+    var info = document.getElementById('clientInfo');
+    var infoText = document.getElementById('cInfoText');
+    if (!sel || !sel.value) {
+        // Reset (but don't clear already-typed manual values aggressively)
+        if (info) info.style.display = 'none';
+        updateTierBadge();
+        return;
+    }
+    var opt = sel.options[sel.selectedIndex];
+    var name = opt.dataset.name || '';
+    var code = opt.dataset.code || '';
+    var contact = opt.dataset.contact || '';
+    var tel = opt.dataset.tel || '';
+    var email = opt.dataset.email || '';
+    var address = opt.dataset.address || '';
+
+    document.getElementById('cn').value = name;
+    document.getElementById('cc').value = code;
+    document.getElementById('cTel').value = tel;
+    document.getElementById('cEmail').value = email;
+    document.getElementById('cAddr').value = address;
+
+    // Feedback visuel
+    var parts = [];
+    if (code) parts.push('<b>Code:</b> ' + code);
+    if (contact) parts.push('<b>Contact:</b> ' + contact);
+    if (tel) parts.push('📞 ' + tel);
+    if (email) parts.push('✉️ ' + email);
+    if (address) parts.push('📍 ' + address);
+    infoText.innerHTML = parts.join(' &nbsp;·&nbsp; ') || '<i>Aucune info complémentaire enregistrée</i>';
+    info.style.display = '';
+    updateTierBadge();
+}
+document.addEventListener('DOMContentLoaded', function(){ if (typeof updateTierBadge==='function') updateTierBadge(); });
+
+/* ===== Modèles prédéfinis par type de système ===== */
+var PREDEFS = {
+  cctv:{label:'Vidéosurveillance (CCTV)', objet:"FOURNITURE ET INSTALLATION D'UN SYSTÈME DE VIDÉOSURVEILLANCE", lines:[
+    {designation:'Caméra IP dôme 4MP', detail:'IR intégré', qty:4},
+    {designation:'Caméra IP bullet 4MP', detail:'extérieure IR', qty:2},
+    {designation:'Enregistreur NVR 8 canaux', detail:'PoE intégré', qty:1},
+    {designation:'Disque dur de surveillance 2 To', detail:'', qty:1},
+    {designation:'Switch PoE 8 ports', detail:'', qty:1},
+    {designation:'Câble réseau UTP Cat6', detail:'rouleau 305 m', qty:1},
+    {designation:'Connecteurs RJ45', detail:'', qty:20},
+    {designation:'Coffret + alimentation', detail:'', qty:1},
+    {designation:'Configuration et mise en service', detail:'', qty:1}
+  ]},
+  acces:{label:"Contrôle d'accès", objet:"FOURNITURE ET INSTALLATION D'UN SYSTÈME DE CONTRÔLE D'ACCÈS", lines:[
+    {designation:'Lecteur de badge RFID', detail:'', qty:2},
+    {designation:"Contrôleur d'accès", detail:'', qty:1},
+    {designation:'Ventouse magnétique 280 kg', detail:'', qty:2},
+    {designation:'Bouton poussoir de sortie', detail:'', qty:2},
+    {designation:'Badges RFID', detail:'', qty:20},
+    {designation:'Alimentation secourue 12V', detail:'', qty:1},
+    {designation:'Câblage + accessoires', detail:'', qty:1},
+    {designation:'Configuration et mise en service', detail:'', qty:1}
+  ]},
+  alarme:{label:'Alarme intrusion', objet:"FOURNITURE ET INSTALLATION D'UN SYSTÈME D'ALARME ANTI-INTRUSION", lines:[
+    {designation:"Centrale d'alarme", detail:'', qty:1},
+    {designation:'Détecteur de mouvement PIR', detail:'', qty:4},
+    {designation:"Contact d'ouverture", detail:'porte / fenêtre', qty:4},
+    {designation:'Sirène intérieure', detail:'', qty:1},
+    {designation:'Sirène extérieure autonome', detail:'flash', qty:1},
+    {designation:'Clavier / télécommande', detail:'', qty:2},
+    {designation:'Batterie de secours', detail:'', qty:1},
+    {designation:'Installation et configuration', detail:'', qty:1}
+  ]},
+  reseau:{label:'Réseau informatique', objet:"FOURNITURE ET INSTALLATION D'UN RÉSEAU INFORMATIQUE", lines:[
+    {designation:'Switch administrable 24 ports', detail:'', qty:1},
+    {designation:"Point d'accès WiFi", detail:'', qty:3},
+    {designation:'Baie de brassage 9U', detail:'', qty:1},
+    {designation:'Panneau de brassage 24 ports', detail:'', qty:1},
+    {designation:'Câble UTP Cat6', detail:'rouleau 305 m', qty:2},
+    {designation:'Prises RJ45 murales', detail:'', qty:10},
+    {designation:'Configuration réseau', detail:'', qty:1}
+  ]},
+  cloture:{label:'Clôture électrique', objet:"FOURNITURE ET INSTALLATION D'UNE CLÔTURE ÉLECTRIQUE", lines:[
+    {designation:'Électrificateur de clôture', detail:'', qty:1},
+    {designation:'Fil galvanisé', detail:'rouleau', qty:3},
+    {designation:'Isolateurs', detail:'', qty:100},
+    {designation:'Piquets / poteaux', detail:'', qty:20},
+    {designation:"Panneau d'avertissement", detail:'', qty:4},
+    {designation:'Batterie + panneau solaire', detail:'', qty:1},
+    {designation:'Installation et mise en service', detail:'', qty:1}
+  ]},
+  portail:{label:'Portail automatique', objet:"FOURNITURE ET INSTALLATION D'UN PORTAIL AUTOMATIQUE", lines:[
+    {designation:'Motorisation de portail', detail:'coulissant / battant', qty:1},
+    {designation:'Crémaillère', detail:'', qty:4},
+    {designation:'Photocellules de sécurité', detail:'paire', qty:1},
+    {designation:'Feu clignotant', detail:'', qty:1},
+    {designation:'Télécommandes', detail:'', qty:2},
+    {designation:'Sélecteur à clé / clavier', detail:'', qty:1},
+    {designation:'Installation et réglage', detail:'', qty:1}
+  ]},
+  incendie:{label:'Détection incendie', objet:"FOURNITURE ET INSTALLATION D'UN SYSTÈME DE DÉTECTION INCENDIE", lines:[
+    {designation:'Centrale de détection incendie', detail:'', qty:1},
+    {designation:'Détecteur de fumée optique', detail:'', qty:6},
+    {designation:'Déclencheur manuel', detail:'', qty:2},
+    {designation:'Diffuseur sonore', detail:'', qty:2},
+    {designation:'Câble résistant au feu', detail:'rouleau', qty:1},
+    {designation:'Installation et mise en service', detail:'', qty:1}
+  ]}
+};
+var SAVED = {};
+(function(){
+  var std=document.getElementById('predefStd');
+  if(std){ Object.keys(PREDEFS).forEach(function(k){ var o=document.createElement('option'); o.value='b:'+k; o.textContent=PREDEFS[k].label; std.appendChild(o); }); }
+  var saved=document.getElementById('predefSaved'); var data=[];
+  try{ data=JSON.parse(document.getElementById('savedTplData').textContent||'[]'); }catch(e){ data=[]; }
+  data.forEach(function(t){
+    var items=t.items||[];
+    SAVED[t.id]={objet:t.name, lines:items.map(function(it){ return {designation:it.designation||'', detail:it.detail||'', qty:(it.quantity||it.qty||1), prix:(it.unit_price||it.prix||0)}; })};
+    if(saved){ var o=document.createElement('option'); o.value='t:'+t.id; o.textContent=t.name+(t.category?(' ('+t.category+')'):''); saved.appendChild(o); }
+  });
+  if(saved && !saved.children.length){ saved.parentNode && saved.remove(); }
+})();
+function _fillDevisLine(d,det,q,p){
+  var last=document.getElementById('desig_'+itemCount);
+  if(last && last.value){ addItem(); last=document.getElementById('desig_'+itemCount); }
+  if(last){ last.value=d;
+    var row=last.closest('.item-row');
+    var det_=document.getElementById('detail_'+itemCount); if(det_) det_.value=det||'';
+    var qi=row.querySelector('input[name$="_qty"]'); if(qi) qi.value=q||1;
+    var pi=document.getElementById('prix_'+itemCount); if(pi) pi.value=p||0;
+  }
+}
+function applyPredef(){
+  var sel=document.getElementById('predefSel'); var v=sel?sel.value:''; if(!v){ alert('Choisissez un type de système.'); return; }
+  var tpl=null;
+  if(v.indexOf('b:')===0) tpl=PREDEFS[v.slice(2)];
+  else if(v.indexOf('t:')===0) tpl=SAVED[v.slice(2)];
+  if(!tpl){ return; }
+  var objIn=document.querySelector('input[name="objet"]'); if(objIn && !objIn.value && tpl.objet) objIn.value=tpl.objet;
+  (tpl.lines||[]).forEach(function(l){ _fillDevisLine(l.designation, l.detail, l.qty, l.prix); });
+  if(window._recalcDevis) window._recalcDevis();
+}
+</script>
+<script>
+// v179 : aperçu de la date d'expiration selon la durée de validité
+function _validityDays(){
+  var sel=document.getElementById('validitySel'); if(!sel) return 30;
+  if(sel.value==='custom'){ return parseInt(document.getElementById('validityCustom').value,10)||0; }
+  return parseInt(sel.value,10)||30;
+}
+function _refreshExpiry(){
+  var out=document.getElementById('expiryPreview'); if(!out) return;
+  var d=_validityDays();
+  if(!d || d<1){ out.value='—'; return; }
+  var dt=new Date(); dt.setDate(dt.getDate()+d);
+  out.value=('0'+dt.getDate()).slice(-2)+'/'+('0'+(dt.getMonth()+1)).slice(-2)+'/'+dt.getFullYear()+' ('+d+' j)';
+}
+function onValidityChange(){
+  var sel=document.getElementById('validitySel');
+  var wrap=document.getElementById('validityCustomWrap');
+  if(sel && sel.value==='custom'){ wrap.style.display=''; }
+  else if(wrap){ wrap.style.display='none'; }
+  _refreshExpiry();
+}
+document.addEventListener('DOMContentLoaded',function(){
+  onValidityChange();
+  var c=document.getElementById('validityCustom'); if(c) c.addEventListener('input',_refreshExpiry);
+});
+</script>
+{% if import_data %}
+<script>
+(function(){
+  var DATA = {{ import_data|tojson }};
+  function fillRow(row, it){
+    if(!row || !it) return;
+    var d=row.querySelector('input[name$="_designation"]'); if(d) d.value=it.designation||'';
+    var det=row.querySelector('input[name$="_detail"]'); if(det) det.value=it.detail||'';
+    var q=row.querySelector('input[name$="_qty"]'); if(q) q.value=(it.qty||1);
+    var p=row.querySelector('input[name$="_prix"]'); if(p) p.value=(it.prix||0);
+  }
+  function run(){
+    var items=(DATA && DATA.items)||[];
+    if(DATA && DATA.objet){ var o=document.querySelector('input[name="objet"]'); if(o && !o.value) o.value=DATA.objet; }
+    if(DATA && DATA.client_name){ var cn=document.getElementById('cn'); if(cn && !cn.value) cn.value=DATA.client_name; }
+    if(!items.length) return;
+    for(var k=1;k<items.length;k++){ if(typeof addItem==='function') addItem(); }
+    var rows=document.querySelectorAll('#items .item-row');
+    for(var i=0;i<items.length && i<rows.length;i++){ fillRow(rows[i], items[i]); }
+    if(window._recalcDevis) window._recalcDevis();
+  }
+  if(document.readyState==='loading'){ document.addEventListener('DOMContentLoaded', run); } else { run(); }
+})();
+</script>
+{% endif %}
+{% endblock %}

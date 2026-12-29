@@ -12864,6 +12864,12 @@ def devis_import_word():
 @permission_required('proforma_edit')
 def devis_new():
     if request.method == 'POST':
+      # v286 : signature du CRÉATEUR obligatoire AVANT enregistrement (tous les documents)
+      _creator_sig = (request.form.get('creator_signature', '') or '').strip()
+      if not _creator_sig.startswith('data:image'):
+          flash("✍️ Vous devez apposer votre signature avant d'enregistrer le document. "
+                "Cliquez sur « Apposer ma signature » (ou enregistrez d'abord votre signature dans « Ma signature »).", "error")
+          return redirect('/devis/new')
       try:
         # v162 : parseurs robustes (espaces, virgules, valeurs vides) — évite les 500 « non numérique »
         def _num(v, default=0.0):
@@ -12990,9 +12996,21 @@ def devis_new():
         except Exception: pass
 
         user = get_user_by_id(session['user_id'])
+        # v286 : enregistrer la SIGNATURE DU CRÉATEUR (séparée de la signature client)
+        try:
+            _cs = _gdb(); _ensure_devis_creator_sig(_cs)
+            _cs.execute("UPDATE devis SET creator_signature=?, creator_signed_by=?, creator_signed_at=? WHERE id=?",
+                        (_creator_sig, (user['full_name'] if user else ''), datetime.now().strftime('%d/%m/%Y à %H:%M'), did))
+            _cs.commit(); _cs.close()
+        except Exception as _e:
+            print(f"[v286] creator sig err : {_e}", flush=True)
         log_activity(session['user_id'], user['full_name'] if user else '?',
-                    'Devis', f"{ref} créé pour {request.form.get('client_name', '')}" + (f" (TVA {tva_rate:.0f}%)" if tva_active else ""), request.remote_addr)
-        flash(f"Devis {ref} créé — {total_ttc:,.0f} FCFA TTC" + (f" (dont {tva_amount:,.0f} F TVA)" if tva_active else ""), "success")
+                    'Devis', f"{ref} créé et signé pour {request.form.get('client_name', '')}" + (f" (TVA {tva_rate:.0f}%)" if tva_active else ""), request.remote_addr)
+        # v286 : une PROFORMA doit être ENVOYÉE au client pour changer de statut → page d'envoi
+        if request.form.get('doc_type', 'devis') == 'proforma':
+            flash(f"✅ Proforma {ref} créée et signée. Envoyez-la au client pour la marquer « envoyée ».", "success")
+            return redirect(f'/devis/{did}/envoyer')
+        flash(f"Devis {ref} créé et signé — {total_ttc:,.0f} FCFA TTC" + (f" (dont {tva_amount:,.0f} F TVA)" if tva_active else ""), "success")
         return redirect(url_for('devis_page'))
       except Exception as _e:
         import traceback as _tb
@@ -13013,10 +13031,86 @@ def devis_new():
     except Exception: _devis_tpls = []
     # v285 : données importées depuis un fichier Word (consommées une fois)
     _import_data = session.pop('devis_import', None)
+    # v286 : signature enregistrée du créateur (pour signer en 1 clic)
+    _usig = None
+    try:
+        _sc = _gdb(); _sr = _sc.execute("SELECT signature_data FROM user_signatures WHERE user_id=?", (session.get('user_id'),)).fetchone(); _sc.close()
+        if _sr: _usig = _sr['signature_data']
+    except Exception: _usig = None
     return render_template('devis_new.html', page='devis', clients=clients, stock_items=stock_items,
                            catalog_items=catalog_items, default_commercial=default_commercial,
                            templates=_devis_tpls, default_validity=_proforma_default_validity(),
-                           import_data=_import_data)
+                           import_data=_import_data, user_signature=_usig)
+
+def _ensure_devis_creator_sig(conn):
+    """v286 : colonnes signature-créateur sur devis (distinctes de la signature client)."""
+    try:
+        cols = [c[1] for c in conn.execute("PRAGMA table_info(devis)").fetchall()]
+        for col in ('creator_signature', 'creator_signed_by', 'creator_signed_at', 'sent_at', 'sent_channel', 'sent_to'):
+            if col not in cols:
+                try: conn.execute("ALTER TABLE devis ADD COLUMN %s TEXT" % col)
+                except Exception: pass
+    except Exception:
+        pass
+
+
+@app.route('/devis/<int:did>/envoyer')
+@permission_required('proforma_edit')
+def devis_envoyer(did):
+    """v286 : page d'envoi d'une proforma (WhatsApp wa.me + e-mail) — l'envoi fait passer au statut « envoyé »."""
+    conn = _gdb(); _ensure_devis_creator_sig(conn)
+    d = conn.execute("SELECT * FROM devis WHERE id=?", (did,)).fetchone()
+    if not d:
+        conn.close(); flash("Document introuvable", "error"); return redirect('/devis')
+    d = dict(d)
+    # coordonnées client (du devis, repli sur la fiche client)
+    tel = (d.get('client_tel') or d.get('client_phone') or '').strip()
+    email = (d.get('client_email') or '').strip()
+    if (not tel or not email) and d.get('client_id'):
+        try:
+            cr = conn.execute("SELECT tel, email FROM clients WHERE id=?", (d['client_id'],)).fetchone()
+            if cr:
+                tel = tel or (cr['tel'] or '')
+                email = email or (cr['email'] or '')
+        except Exception: pass
+    conn.close()
+    p = get_doc_params()
+    return render_template('devis_envoyer.html', page='devis', d=d, tel=tel, email=email,
+                           company=p.get('company_name', 'RAMYA TECHNOLOGIE & INNOVATION'))
+
+
+@app.route('/devis/<int:did>/mark-sent', methods=['POST'])
+@permission_required('proforma_edit')
+def devis_mark_sent(did):
+    """v286 : enregistre l'envoi (WhatsApp/e-mail) + coordonnées client, et passe le statut à « envoyé »."""
+    channel = (request.form.get('channel', '') or '').strip() or 'manuel'
+    tel = (request.form.get('client_tel', '') or '').strip()
+    email = (request.form.get('client_email', '') or '').strip()
+    conn = _gdb(); _ensure_devis_creator_sig(conn)
+    d = conn.execute("SELECT id, reference, status FROM devis WHERE id=?", (did,)).fetchone()
+    if not d:
+        conn.close(); flash("Document introuvable", "error"); return redirect('/devis')
+    sets = ["status='envoye'", "sent_at=datetime('now')", "sent_channel=?"]
+    params = [channel]
+    _to = email if channel == 'email' else tel
+    sets.append("sent_to=?"); params.append(_to or '')
+    # mémoriser les coordonnées sur le devis (colonnes si présentes)
+    _cols = [c[1] for c in conn.execute("PRAGMA table_info(devis)").fetchall()]
+    if tel and 'client_tel' in _cols:
+        sets.append("client_tel=?"); params.append(tel)
+    if email and 'client_email' in _cols:
+        sets.append("client_email=?"); params.append(email)
+    params.append(did)
+    conn.execute("UPDATE devis SET %s WHERE id=?" % ', '.join(sets), params)
+    conn.commit()
+    ref = d['reference']
+    conn.close()
+    try:
+        _proforma_log(did, 'Envoi', f"Envoyé au client via {channel} ({_to})")
+    except Exception: pass
+    flash(f"✅ {ref} marqué « envoyé » (via {channel}).", "success")
+    return redirect('/devis?statut=envoye')
+
 
 @app.route('/devis/pdf/<int:did>')
 @permission_required_any('proforma', 'proforma_edit')  # v173 : voir OU éditer suffit pour exporter

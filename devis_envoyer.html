@@ -1,0 +1,66 @@
+{% extends "base.html" %}{% block title %}WannyGest - Envoyer {{ d.reference }}{% endblock %}{% block content %}
+<div class="page-header" style="flex-wrap:wrap;gap:8px">
+    <h1 style="margin:0">📤 Envoyer la proforma {{ d.reference }}</h1>
+    <a href="/devis" class="btn btn-outline btn-sm">← Liste</a>
+</div>
+
+<div class="card" style="max-width:720px;margin:0 auto"><div class="card-body">
+    <div style="background:#eef6f4;border:1px solid #cfe0db;border-radius:9px;padding:12px 14px;margin-bottom:16px;font-size:13px;color:#1A7A6D">
+        Une proforma doit être <b>envoyée au client</b> pour passer au statut « envoyé ». Choisissez le canal, vérifiez les coordonnées, envoyez, puis confirmez.
+    </div>
+
+    <table style="width:100%;font-size:13px;margin-bottom:16px">
+        <tr><td style="padding:5px 0;color:#888;width:32%">Référence</td><td><b>{{ d.reference }}</b></td></tr>
+        <tr><td style="padding:5px 0;color:#888">Client</td><td>{{ d.client_name or '-' }}</td></tr>
+        <tr><td style="padding:5px 0;color:#888">Objet</td><td>{{ d.objet or '-' }}</td></tr>
+        <tr><td style="padding:5px 0;color:#888">Montant TTC</td><td><b>{{ '{:,.0f}'.format(d.total_ttc or 0).replace(',', ' ') }} FCFA</b></td></tr>
+        <tr><td style="padding:5px 0;color:#888">Statut</td><td>{% if d.status == 'envoye' %}<span style="color:#2e7d32;font-weight:700">✅ Envoyé</span>{% else %}<span style="color:#e8672a;font-weight:700">Brouillon — à envoyer</span>{% endif %}</td></tr>
+    </table>
+
+    <div class="form-row" style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px">
+        <div style="flex:1;min-width:200px"><label style="font-size:12px;font-weight:600;color:#555">📱 Téléphone WhatsApp du client</label>
+            <input type="text" id="tel" value="{{ tel or '' }}" placeholder="Ex: 07 47 68 20 27" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:7px"></div>
+        <div style="flex:1;min-width:200px"><label style="font-size:12px;font-weight:600;color:#555">✉️ E-mail du client</label>
+            <input type="email" id="email" value="{{ email or '' }}" placeholder="client@email.com" style="width:100%;padding:8px;border:1.5px solid #ddd;border-radius:7px"></div>
+    </div>
+
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px">
+        <a href="/devis/pdf/{{ d.id }}" target="_blank" class="btn btn-sm" style="background:#1565c0;color:#fff">📄 Télécharger le PDF</a>
+        <button type="button" class="btn btn-sm" style="background:#25D366;color:#fff" onclick="sendWA()">📲 Envoyer par WhatsApp</button>
+        <button type="button" class="btn btn-sm" style="background:#e8672a;color:#fff" onclick="sendMail()">✉️ Envoyer par e-mail</button>
+    </div>
+    <div style="font-size:11px;color:#888;margin-bottom:16px">💡 WhatsApp/e-mail s'ouvre avec un message pré-rempli ; joignez le PDF téléchargé, puis revenez confirmer ci-dessous.</div>
+
+    <form method="post" action="/devis/{{ d.id }}/mark-sent" style="border-top:1px solid #eee;padding-top:14px">
+        <input type="hidden" name="client_tel" id="f_tel">
+        <input type="hidden" name="client_email" id="f_email">
+        <label style="font-size:12px;font-weight:600;color:#555">Canal d'envoi utilisé</label>
+        <select name="channel" style="padding:8px;border:1.5px solid #ddd;border-radius:7px;margin:0 8px">
+            <option value="whatsapp">WhatsApp</option>
+            <option value="email">E-mail</option>
+            <option value="manuel">Remis en main propre / autre</option>
+        </select>
+        <button type="submit" class="btn" style="background:#2e7d32;color:#fff" onclick="document.getElementById('f_tel').value=document.getElementById('tel').value;document.getElementById('f_email').value=document.getElementById('email').value">✅ Confirmer l'envoi (passer en « envoyé »)</button>
+    </form>
+</div></div>
+
+<script>
+function _phoneIntl(t){ var d=(t||'').replace(/[^0-9]/g,''); if(!d) return ''; if(d.indexOf('225')===0) return d; if(d.length<=10) return '225'+d; return d; }
+function _msg(){
+    return "Bonjour,\n\nVeuillez trouver notre proforma {{ d.reference }}"
+      + ({{ (d.objet or '')|tojson }} ? " — " + {{ (d.objet or '')|tojson }} : "")
+      + ".\nMontant : {{ '{:,.0f}'.format(d.total_ttc or 0).replace(',', ' ') }} FCFA.\n\nCordialement,\n{{ company }}";
+}
+function sendWA(){
+    var p=_phoneIntl(document.getElementById('tel').value);
+    if(!p){ alert('Renseignez le numéro de téléphone du client.'); return; }
+    window.open('https://wa.me/'+p+'?text='+encodeURIComponent(_msg()), '_blank');
+}
+function sendMail(){
+    var e=document.getElementById('email').value.trim();
+    if(!e){ alert("Renseignez l'e-mail du client."); return; }
+    var sub=encodeURIComponent("Proforma {{ d.reference }} — {{ company }}");
+    window.location.href='mailto:'+e+'?subject='+sub+'&body='+encodeURIComponent(_msg());
+}
+</script>
+{% endblock %}
