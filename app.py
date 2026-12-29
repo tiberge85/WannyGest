@@ -94,6 +94,23 @@ def _from_json_filter(s):
     try: return _json_lib.loads(s) if s else []
     except: return []
 
+# v290 : étiquette de mois en français à partir d'une date 'YYYY-MM-DD...' ou 'YYYY-MM'
+_MOIS_FR = ['', 'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
+            'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre']
+
+@app.template_filter('mois_fr')
+def _mois_fr_filter(s):
+    """'2026-12-15' ou '2026-12' → 'Décembre 2026'. Vide/invalide → 'Sans date'."""
+    s = str(s or '').strip()
+    if len(s) >= 7 and s[4] == '-':
+        try:
+            y = int(s[:4]); m = int(s[5:7])
+            if 1 <= m <= 12:
+                return "%s %d" % (_MOIS_FR[m], y)
+        except Exception:
+            pass
+    return 'Sans date'
+
 # === SÉCURITÉ COOKIES SESSION ===
 # HTTPOnly : empêche JavaScript de lire le cookie (XSS)
 app.config['SESSION_COOKIE_HTTPONLY'] = True

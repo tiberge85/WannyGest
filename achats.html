@@ -396,7 +396,10 @@ function filterStockCat(cat){
 </div><div class="card-body">
 {% if demandes %}<div class="table-wrap"><table>
 <thead><tr><th>Réf</th><th>Date</th><th>Département</th><th>Demandeur</th><th>Description</th><th>Urgence</th><th>Statut</th><th>Actions</th></tr></thead>
-<tbody>{% for d in demandes %}<tr>
+<tbody>{% set nsa = namespace(mois='__') %}{% for d in demandes %}
+{% set _ma = (d.created_at or d.date or '')[:7] %}
+{% if _ma != nsa.mois %}{% set nsa.mois = _ma %}<tr><td colspan="8" style="background:#eef6f4;padding:6px 10px;font-weight:700;color:#1A7A6D;border-top:2px solid #1A7A6D">📅 {{ (d.created_at or d.date) | mois_fr }}</td></tr>{% endif %}
+<tr>
 <td><strong>{{ d.reference }}</strong></td><td>{{ d.date or '-' }}</td><td>{{ d.department or '-' }}</td><td>{{ d.requester or '-' }}</td>
 <td style="font-size:12px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ d.description or '-' }}</td>
 <td><span class="badge-status {% if d.urgency=='haute' %}{% elif d.urgency=='critique' %}{% else %}sent{% endif %}" style="font-size:10px">{{ d.urgency }}</span></td>

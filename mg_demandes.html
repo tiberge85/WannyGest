@@ -33,7 +33,10 @@
 <div class="card"><div class="card-body">
 {% if demandes %}<div class="table-wrap"><table id="dmTable">
 <thead><tr><th>Réf</th><th>Date</th><th>Département</th><th>Demandeur</th><th>Fournisseur</th><th>Site</th><th>Description</th><th>Urgence</th><th>Statut</th><th>Actions</th></tr></thead>
-<tbody>{% for d in demandes %}<tr>
+<tbody>{% set ns = namespace(mois='__') %}{% for d in demandes %}
+{% set _m = (d.created_at or d.date or '')[:7] %}
+{% if _m != ns.mois %}{% set ns.mois = _m %}<tr><td colspan="10" style="background:#eef6f4;padding:6px 10px;font-weight:700;color:#1A7A6D;border-top:2px solid #1A7A6D">📅 {{ (d.created_at or d.date) | mois_fr }}</td></tr>{% endif %}
+<tr>
 <td><strong>{{ d.reference }}</strong></td>
 <td>{{ d.date or '-' }}</td>
 <td>{{ d.department or '-' }}</td>
