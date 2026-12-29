@@ -69,25 +69,48 @@ MGRAY = HexColor("#DDDDDD")
 # Dessin vectoriel reportlab (pas d'image) → net à l'impression, aucune dépendance.
 
 class CachetFlowable(Flowable):
-    """Cachet de département RAMYA. Dessin vectoriel sur le canvas.
-    style='bleu' : rectangulaire classique encre bleue (Modèle A).
-    style='ramya' : rectangulaire couleurs RAMYA vert+orange (Modèle C)."""
+    """Cachet officiel RAMYA (reproduit le tampon physique) + signature intégrée.
+    Lignes : société, adresse, tél, RCCM/CC, régime/centre d'imposition, séparateur,
+    fonction (ex. « Le Directeur Général »), puis la SIGNATURE juste en dessous.
+    style='bleu' (encre bleue, défaut) ou 'ramya' (vert+orange)."""
     def __init__(self, departement, signataire='', fonction='', date_str='', style='bleu',
-                 company='RAMYA TECHNOLOGIE ET INNOVATION',
+                 sig_img_path=None,
+                 company='RAMYA TECHNOLOGIE & INNOVATION',
                  address='Abidjan Cocody Abatta',
-                 phone='Tél.: 27 22 20 44 98 / 07 09 50 02 43 / 05 44 20 12 70',
-                 rccm='CI-ABJ-03-2017-A-25092', ncc='1746141 B',
-                 width_mm=64.0, height_mm=32.0):
+                 phone='Tél: 27 22 20 44 98 / 07 09 50 02 43 / 05 44 20 12 70',
+                 rccm='CI-ABJ-2017-A-25092', ncc='1746141 B',
+                 regime="Régime d'Imposition: TEE / Centre d'Imposition: II Plateaux 1",
+                 width_mm=66.0):
         Flowable.__init__(self)
         self.dep = (departement or '').upper()
         self.sig = signataire or ''
-        self.fonc = fonction or ''
+        # ligne « fonction » (mise en avant) : fonction configurée sinon le département
+        self.title = (fonction or '').strip() or (departement or '').strip()
         self.date_str = date_str or ''
         self.style = (style or 'bleu').lower()
         self.company = company; self.address = address; self.phone = phone
-        self.rccm = rccm; self.ncc = ncc
+        self.rccm = rccm; self.ncc = ncc; self.regime = regime
         self.width = width_mm * mm
-        self.height = height_mm * mm
+        # dimensions de la signature intégrée (ratio conservé)
+        self.sig_img_path = sig_img_path
+        self.sig_w = 0.0; self.sig_h = 0.0
+        if sig_img_path:
+            try:
+                from PIL import Image as _PI
+                _im = _PI.open(sig_img_path); w0, h0 = _im.size
+                max_w, max_h = 40.0, 11.0  # mm
+                ratio = (h0 / w0) if w0 else 0.35
+                self.sig_w = max_w
+                self.sig_h = min(max_h, max_w * ratio)
+                if self.sig_h >= max_h:
+                    self.sig_h = max_h; self.sig_w = min(max_w, max_h / ratio) if ratio else max_w
+            except Exception:
+                self.sig_img_path = None
+        # hauteur dynamique : 6 lignes texte + séparateur + fonction (+ signature)
+        base = 4.0 + 2.9 + 2.5 + 2.2 + 2.2 + 2.3 + 2.9 + 3.2 + 2.0  # mm
+        if self.sig_img_path:
+            base += self.sig_h + 1.4
+        self.height = base * mm
 
     def wrap(self, aw, ah):
         return (self.width, self.height)
@@ -96,41 +119,40 @@ class CachetFlowable(Flowable):
         c = self.canv
         W, H = self.width, self.height
         if self.style == 'bleu':
-            ink = HexColor('#1C3FA0'); ink2 = HexColor('#17317D'); dep_col = ink
+            ink = HexColor('#1C3FA0'); ink2 = HexColor('#17317D'); title_col = ink
             b_outer = ink; b_inner = ink; sep_col = HexColor('#9FB0D8')
-        else:  # ramya
-            ink = HexColor('#1A7A6D'); ink2 = HexColor('#4B5563'); dep_col = HexColor('#E8862A')
+        else:
+            ink = HexColor('#1A7A6D'); ink2 = HexColor('#4B5563'); title_col = HexColor('#E8862A')
             b_outer = HexColor('#1A7A6D'); b_inner = HexColor('#E8862A'); sep_col = HexColor('#CBD5E1')
         c.saveState()
-        c.translate(W/2.0, H/2.0); c.rotate(-2.5); c.translate(-W/2.0, -H/2.0)
-        # bordures (double)
+        c.translate(W/2.0, H/2.0); c.rotate(-2.0); c.translate(-W/2.0, -H/2.0)
         c.setLineWidth(1.4); c.setStrokeColor(b_outer)
         c.roundRect(0.6*mm, 0.6*mm, W-1.2*mm, H-1.2*mm, 2.2*mm, stroke=1, fill=0)
         c.setLineWidth(0.6); c.setStrokeColor(b_inner)
         c.roundRect(1.8*mm, 1.8*mm, W-3.6*mm, H-3.6*mm, 1.6*mm, stroke=1, fill=0)
         cx = W/2.0
-        y = H - 4.2*mm
-        c.setFillColor(ink); c.setFont('Helvetica-Bold', 7.3)
-        c.drawCentredString(cx, y, self.company); y -= 3.0*mm
-        c.setFillColor(ink2); c.setFont('Helvetica-Bold', 5.6)
-        c.drawCentredString(cx, y, self.address); y -= 2.7*mm
-        c.setFont('Helvetica', 4.7)
-        c.drawCentredString(cx, y, self.phone); y -= 2.3*mm
-        c.drawCentredString(cx, y, "N\u00b0RCCM : %s  \u00b7  N\u00b0CC : %s" % (self.rccm, self.ncc)); y -= 2.0*mm
-        # séparateur
+        y = H - 4.0*mm
+        c.setFillColor(ink); c.setFont('Helvetica-Bold', 7.1)
+        c.drawCentredString(cx, y, self.company); y -= 2.9*mm
+        c.setFillColor(ink2); c.setFont('Helvetica-Bold', 5.5)
+        c.drawCentredString(cx, y, self.address); y -= 2.5*mm
+        c.setFont('Helvetica', 4.5)
+        c.drawCentredString(cx, y, self.phone); y -= 2.2*mm
+        c.drawCentredString(cx, y, "N\u00b0RCCM: %s / N\u00b0CC: %s" % (self.rccm, self.ncc)); y -= 2.2*mm
+        c.setFont('Helvetica', 4.2)
+        c.drawCentredString(cx, y, self.regime); y -= 2.6*mm
         c.setStrokeColor(sep_col); c.setLineWidth(0.5); c.setDash(1.2, 1.2)
-        c.line(6*mm, y, W-6*mm, y); c.setDash(); y -= 3.6*mm
-        # département
-        c.setFillColor(dep_col); c.setFont('Helvetica-Bold', 9.2)
-        c.drawCentredString(cx, y, self.dep); y -= 3.0*mm
-        # signataire
-        if self.sig or self.fonc:
-            who = self.sig + ((' \u00b7 ' + self.fonc) if self.fonc else '')
-            c.setFillColor(ink2); c.setFont('Helvetica-Bold', 5.8)
-            c.drawCentredString(cx, y, who); y -= 2.4*mm
-        if self.date_str:
-            c.setFillColor(HexColor('#6B7280')); c.setFont('Helvetica', 5.2)
-            c.drawCentredString(cx, y, "Appos\u00e9 le " + self.date_str)
+        c.line(6*mm, y, W-6*mm, y); c.setDash(); y -= 3.2*mm
+        # fonction (ex. « Le Directeur Général »)
+        c.setFillColor(title_col); c.setFont('Helvetica-BoldOblique', 8.4)
+        c.drawCentredString(cx, y, self.title); y -= 2.0*mm
+        # signature intégrée, juste sous la fonction
+        if self.sig_img_path and self.sig_h > 0:
+            w = self.sig_w * mm; h = self.sig_h * mm
+            try:
+                c.drawImage(self.sig_img_path, cx - w/2.0, y - h, width=w, height=h, mask='auto')
+            except Exception:
+                pass
         c.restoreState()
 
 
@@ -3098,7 +3120,7 @@ def generate_devis_pdf(devis_data, output_path, logo_path=None, doc_params=None)
         ('RIGHTPADDING', (1, 0), (-1, 0), 10),
     ]))
     story.append(ttc_t)
-    story.append(Spacer(1, 4*mm))
+    story.append(Spacer(1, 2.5*mm))
     
     # =========================================================
     # BARRE RÉCAPITULATIVE ORANGE
@@ -3141,7 +3163,7 @@ def generate_devis_pdf(devis_data, output_path, logo_path=None, doc_params=None)
         ('LINEBELOW', (0, 0), (-1, 0), 0.25, RAMYA_ORANGE),
     ]))
     story.append(bar)
-    story.append(Spacer(1, 3*mm))
+    story.append(Spacer(1, 2*mm))
     
     # =========================================================
     # MONTANT EN LETTRES
@@ -3151,7 +3173,7 @@ def generate_devis_pdf(devis_data, output_path, logo_path=None, doc_params=None)
         f"<b>Sauf erreur, arrêté à la somme de: {words} Francs CFA</b>",
         ParagraphStyle('words', fontSize=9.5, alignment=TA_CENTER, textColor=HexColor('#000'))
     ))
-    story.append(Spacer(1, 4*mm))
+    story.append(Spacer(1, 2*mm))
     
     # =========================================================
     # BAS DE PAGE : Note (haut) + Signature(gauche)+Visa(droite) en dessous
@@ -3165,7 +3187,7 @@ def generate_devis_pdf(devis_data, output_path, logo_path=None, doc_params=None)
         "<font size='9'>MODE DE REGLEMENT (Espèce, Chèque, Virement, Mobile money)</font>",
         ParagraphStyle('noteD', fontSize=9, textColor=HexColor('#333'))
     ))
-    story.append(Spacer(1, 5*mm))
+    story.append(Spacer(1, 2.5*mm))
     
     # Signature gauche (avec signature électronique si présente), Visa droite
     # v74 : afficher la signature électronique si elle existe
@@ -3180,26 +3202,11 @@ def generate_devis_pdf(devis_data, output_path, logo_path=None, doc_params=None)
         signed_at = signed_at or devis_data.get('creator_signed_at') or ''
 
     left_sig_elems = [Paragraph("<i>Signature autorisée</i>",
-            ParagraphStyle('sigL', fontSize=10, fontName='Helvetica-Oblique'))]
+            ParagraphStyle('sigL', fontSize=9.5, fontName='Helvetica-Oblique'))]
 
-    # v288 : CACHET apposé juste sous « Signature autorisée » (sans la date « Apposé le »),
-    # puis la signature manuscrite + « Signé le… » en dessous.
-    _cdep = (devis_data.get('cachet_dep') or '').strip()
-    if _cdep:
-        try:
-            left_sig_elems.append(Spacer(1, 2*mm))
-            left_sig_elems.append(CachetFlowable(
-                _cdep,
-                signataire=(devis_data.get('cachet_signataire') or '').strip(),
-                fonction=(devis_data.get('cachet_fonction') or '').strip(),
-                date_str='',
-                style=(devis_data.get('cachet_style') or 'bleu')))
-            left_sig_elems.append(Spacer(1, 2*mm))
-        except Exception as _ce:
-            print(f"[generate_devis_pdf] cachet error: {_ce}", flush=True)
-
+    # v289 : préparer l'image de la signature (JPEG fond blanc), intégrée au cachet si présent.
+    _sig_jpg = None; _sig_ratio = 0.35
     if sig_data and sig_data.startswith('data:image'):
-        sig_img_ok = False
         try:
             import base64 as _b64, io as _io2, tempfile as _tmp2
             from PIL import Image as _PILImg
@@ -3207,44 +3214,51 @@ def generate_devis_pdf(devis_data, output_path, logo_path=None, doc_params=None)
             raw = _b64.b64decode(b64part)
             pil = _PILImg.open(_io2.BytesIO(raw))
             if pil.mode == 'RGBA':
-                bg = _PILImg.new('RGB', pil.size, (255, 255, 255))
-                bg.paste(pil, mask=pil.split()[3])
-                pil = bg
+                bg = _PILImg.new('RGB', pil.size, (255, 255, 255)); bg.paste(pil, mask=pil.split()[3]); pil = bg
             elif pil.mode != 'RGB':
                 pil = pil.convert('RGB')
-            # Garder le ratio, largeur cible 48mm
-            w0, h0 = pil.size
-            target_w = 48.0  # mm
-            ratio = (h0 / w0) if w0 else 0.4
-            target_h = max(8.0, min(28.0, target_w * ratio))
-            _sf = _tmp2.NamedTemporaryFile(suffix='.jpg', delete=False)
-            _sf.close()
+            _sf = _tmp2.NamedTemporaryFile(suffix='.jpg', delete=False); _sf.close()
             pil.save(_sf.name, 'JPEG', quality=92)
-            left_sig_elems.append(Spacer(1, 2*mm))
-            # v75 : utiliser RLImage (Image est importé comme RLImage dans ce module)
-            left_sig_elems.append(RLImage(_sf.name, width=target_w*mm, height=target_h*mm))
-            sig_img_ok = True
+            _sig_jpg = _sf.name
+            _sig_ratio = (pil.size[1] / pil.size[0]) if pil.size[0] else 0.35
         except Exception as _sig_err:
-            import traceback as _tb
-            print(f"[generate_devis_pdf] Signature image error: {type(_sig_err).__name__}: {_sig_err}", flush=True)
-            _tb.print_exc()
-            sig_img_ok = False
-        
-        # Toujours afficher le nom/qualité/date du signataire (même si l'image échoue)
-        sig_caption = []
-        if not sig_img_ok:
-            sig_caption.append("<font size='8' color='#2e7d32'>✓ Signé électroniquement</font>")
-        if signed_by:
-            sig_caption.append(f"<b>{signed_by}</b>")
-        if signed_role:
-            sig_caption.append(f"<font size='8'>{signed_role}</font>")
-        if signed_at:
-            sig_caption.append(f"<font size='8' color='#666'>Signé le {signed_at}</font>")
-        if sig_caption:
-            left_sig_elems.append(Spacer(1, 1*mm))
-            left_sig_elems.append(Paragraph("<br/>".join(sig_caption),
-                ParagraphStyle('sigcap', fontSize=9, leading=11)))
-    
+            print(f"[generate_devis_pdf] Signature image error: {_sig_err}", flush=True)
+            _sig_jpg = None
+
+    # v288/v289 : CACHET sous « Signature autorisée », avec la SIGNATURE intégrée sous la fonction.
+    _cdep = (devis_data.get('cachet_dep') or '').strip()
+    _has_cachet = False
+    if _cdep:
+        try:
+            left_sig_elems.append(Spacer(1, 1.5*mm))
+            left_sig_elems.append(CachetFlowable(
+                _cdep,
+                signataire=(devis_data.get('cachet_signataire') or '').strip(),
+                fonction=(devis_data.get('cachet_fonction') or '').strip(),
+                style=(devis_data.get('cachet_style') or 'bleu'),
+                sig_img_path=_sig_jpg))
+            _has_cachet = True
+        except Exception as _ce:
+            print(f"[generate_devis_pdf] cachet error: {_ce}", flush=True)
+
+    # Pas de cachet → signature seule (image)
+    if _sig_jpg and not _has_cachet:
+        try:
+            tw = 46.0; th = max(8.0, min(26.0, tw * _sig_ratio))
+            left_sig_elems.append(Spacer(1, 1.5*mm))
+            left_sig_elems.append(RLImage(_sig_jpg, width=tw*mm, height=th*mm))
+        except Exception: pass
+
+    # Légende compacte : nom — « Signé le … »
+    if sig_data:
+        _cap = []
+        if signed_by: _cap.append(f"<b>{signed_by}</b>")
+        if signed_at: _cap.append(f"<font size='8' color='#666'>Signé le {signed_at}</font>")
+        if _cap:
+            left_sig_elems.append(Spacer(1, 0.8*mm))
+            left_sig_elems.append(Paragraph(" — ".join(_cap),
+                ParagraphStyle('sigcap', fontSize=8.5, leading=10)))
+
     # v287 : cachet de mention (PAYÉ / LIVRÉ / combiné)
     _ment = (devis_data.get('mention') or '').strip().upper()
     _ment_map = {
