@@ -82,10 +82,9 @@ class CachetFlowable(Flowable):
                  regime="Régime d'Imposition: TEE / Centre d'Imposition: II Plateaux 1",
                  width_mm=66.0):
         Flowable.__init__(self)
-        self.dep = (departement or '').upper()
-        self.sig = signataire or ''
-        # ligne « fonction » (mise en avant) : fonction configurée sinon le département
-        self.title = (fonction or '').strip() or (departement or '').strip()
+        self.dep = (departement or '').upper()           # service (en évidence)
+        self.nom = (signataire or '').strip()            # nom de la personne
+        self.titre = (fonction or '').strip()            # titre de la personne
         self.date_str = date_str or ''
         self.style = (style or 'bleu').lower()
         self.company = company; self.address = address; self.phone = phone
@@ -106,10 +105,12 @@ class CachetFlowable(Flowable):
                     self.sig_h = max_h; self.sig_w = min(max_w, max_h / ratio) if ratio else max_w
             except Exception:
                 self.sig_img_path = None
-        # hauteur dynamique : 6 lignes texte + séparateur + fonction (+ signature)
-        base = 4.0 + 2.9 + 2.5 + 2.2 + 2.2 + 2.3 + 2.9 + 3.2 + 2.0  # mm
+        # hauteur dynamique : 5 lignes société + séparateur + département (+ nom/titre) (+ signature)
+        base = 4.0 + 2.9 + 2.5 + 2.2 + 2.2 + 2.3 + 2.9 + 3.2 + 1.6  # mm
+        if self.nom or self.titre:
+            base += 2.4
         if self.sig_img_path:
-            base += self.sig_h + 1.4
+            base += self.sig_h + 1.2
         self.height = base * mm
 
     def wrap(self, aw, ah):
@@ -143,10 +144,15 @@ class CachetFlowable(Flowable):
         c.drawCentredString(cx, y, self.regime); y -= 2.6*mm
         c.setStrokeColor(sep_col); c.setLineWidth(0.5); c.setDash(1.2, 1.2)
         c.line(6*mm, y, W-6*mm, y); c.setDash(); y -= 3.2*mm
-        # fonction (ex. « Le Directeur Général »)
-        c.setFillColor(title_col); c.setFont('Helvetica-BoldOblique', 8.4)
-        c.drawCentredString(cx, y, self.title); y -= 2.0*mm
-        # signature intégrée, juste sous la fonction
+        # département (service) mis en avant
+        c.setFillColor(title_col); c.setFont('Helvetica-Bold', 8.6)
+        c.drawCentredString(cx, y, self.dep); y -= 2.5*mm
+        # nom · titre de la personne
+        if self.nom or self.titre:
+            who = self.nom + ((' \u00b7 ' + self.titre) if (self.nom and self.titre) else self.titre)
+            c.setFillColor(ink2); c.setFont('Helvetica-BoldOblique', 6.0)
+            c.drawCentredString(cx, y, who); y -= 2.2*mm
+        # signature intégrée, juste en dessous
         if self.sig_img_path and self.sig_h > 0:
             w = self.sig_w * mm; h = self.sig_h * mm
             try:

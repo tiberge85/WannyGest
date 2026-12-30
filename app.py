@@ -13111,6 +13111,13 @@ def _central_signatures_conn():
     c.row_factory = _sq.Row
     c.execute("""CREATE TABLE IF NOT EXISTS user_signatures_central (
         user_id INTEGER PRIMARY KEY, signature_data TEXT, full_name TEXT, role TEXT, updated_at TEXT)""")
+    # v290 : titre personnel affiché sur le cachet (ex. « Directeur Général », « Caissière »)
+    try:
+        _cols = [x[1] for x in c.execute("PRAGMA table_info(user_signatures_central)").fetchall()]
+        if 'titre' not in _cols:
+            c.execute("ALTER TABLE user_signatures_central ADD COLUMN titre TEXT")
+    except Exception:
+        pass
     return c
 
 def _get_user_signature(user_id):
@@ -13141,9 +13148,13 @@ def _get_user_signature(user_id):
 def _save_user_signature(user_id, sig, full_name='', role=''):
     try:
         c = _central_signatures_conn()
-        c.execute("""INSERT OR REPLACE INTO user_signatures_central
-            (user_id, signature_data, full_name, role, updated_at)
-            VALUES (?,?,?,?,datetime('now'))""", (user_id, sig, full_name, role))
+        # UPSERT sans écraser le titre déjà enregistré
+        c.execute("""INSERT INTO user_signatures_central (user_id, signature_data, full_name, role, updated_at)
+            VALUES (?,?,?,?,datetime('now'))
+            ON CONFLICT(user_id) DO UPDATE SET
+              signature_data=excluded.signature_data, full_name=excluded.full_name,
+              role=excluded.role, updated_at=excluded.updated_at""",
+            (user_id, sig, full_name, role))
         c.commit(); c.close()
         return True
     except Exception as _e:
@@ -13158,24 +13169,57 @@ def _delete_user_signature(user_id):
     except Exception:
         pass
 
+def _get_user_cachet_titre(user_id):
+    """v290 : titre personnel affiché sur le cachet (base centrale)."""
+    if not user_id:
+        return ''
+    try:
+        c = _central_signatures_conn()
+        r = c.execute("SELECT titre FROM user_signatures_central WHERE user_id=?", (user_id,)).fetchone()
+        c.close()
+        if r and r['titre']:
+            return r['titre'].strip()
+    except Exception:
+        pass
+    return ''
+
+def _set_user_cachet_titre(user_id, titre, full_name='', role=''):
+    """v290 : enregistre le titre personnel (crée la ligne si besoin, sans toucher à la signature)."""
+    try:
+        c = _central_signatures_conn()
+        c.execute("""INSERT INTO user_signatures_central (user_id, titre, full_name, role, updated_at)
+            VALUES (?,?,?,?,datetime('now'))
+            ON CONFLICT(user_id) DO UPDATE SET
+              titre=excluded.titre, updated_at=excluded.updated_at""",
+            (user_id, (titre or '').strip(), full_name, role))
+        c.commit(); c.close()
+        return True
+    except Exception as _e:
+        print("[v290 set_titre]", _e, flush=True)
+        return False
+
 
 # ===================== CACHETS NUMÉRIQUES PAR DÉPARTEMENT (v287) =====================
 CACHET_DEPARTEMENTS = [
     'Administration Générale', 'Direction Générale', 'Comptabilité', 'Commercial',
-    'Centre Technique', 'Moyens Généraux', 'Ressources Humaines', 'Informatique',
-    'Contrôle Qualité', 'Livraison',
+    'Responsable Commercial', 'Centre Technique', 'Coordinateur', 'Moyens Généraux',
+    'Ressources Humaines', 'Informatique', 'Contrôle Qualité', 'Livraison',
+    'Caissière', 'Secrétariat', "Chef d'Agence",
 ]
 
 # v288 : si l'utilisateur n'a pas de « Département » renseigné, on déduit le cachet de son RÔLE.
 CACHET_ROLE_DEPT = {
     'admin': 'Administration Générale', 'administrateur': 'Administration Générale',
     'dg': 'Direction Générale', 'directeur': 'Direction Générale',
-    'commercial': 'Commercial', 'responsable_commercial': 'Commercial',
+    'commercial': 'Commercial', 'responsable_commercial': 'Responsable Commercial',
     'comptable': 'Comptabilité', 'comptabilite': 'Comptabilité',
+    'caissiere': 'Caissière', 'caissier': 'Caissière',
     'rh': 'Ressources Humaines',
     'informatique': 'Informatique', 'informaticien': 'Informatique', 'it': 'Informatique',
     'moyens_generaux': 'Moyens Généraux',
     'technicien': 'Centre Technique', 'responsable_technique': 'Centre Technique',
+    'coordinateur': 'Coordinateur', 'secretaire': 'Secrétariat',
+    'chef_agence': "Chef d'Agence",
 }
 
 def _ensure_cachets(conn):
@@ -13219,38 +13263,38 @@ def _cachet_fields_for(conn, created_by=None, override_dep=None):
     Retourne un dict prêt à fusionner dans le data du PDF (vide si rien à poser)."""
     try:
         _ensure_cachets(conn)
-        dep = (override_dep or '').strip()
-        _role = ''
-        if not dep and created_by:
-            r = conn.execute("SELECT department, role FROM users WHERE id=?", (created_by,)).fetchone()
+        # v290 : le NOM = le compte du créateur (chaque personne d'un même département a son nom).
+        full_name = ''; _role = ''; _udept = ''
+        if created_by:
+            r = conn.execute("SELECT department, role, full_name FROM users WHERE id=?", (created_by,)).fetchone()
             if r:
-                dep = (r['department'] or '').strip()
+                _udept = (r['department'] or '').strip()
                 _role = (r['role'] or '').strip().lower()
-        # v288 : pas de département → déduire du rôle (ex. administrateur → Administration Générale)
+                full_name = (r['full_name'] or '').strip()
+        dep = (override_dep or '').strip() or _udept
         if not dep and _role:
             dep = CACHET_ROLE_DEPT.get(_role, '')
         if not dep:
             return {}
-        # correspondance souple avec la liste configurée (accents/casse)
         def _n(s): return ''.join(ch for ch in (s or '').lower() if ch.isalnum())
-        # alias : « administrateur » / « administration » → Administration Générale
-        _al = _n(dep)
-        if _al in ('administrateur', 'admin', 'administration'):
+        if _n(dep) in ('administrateur', 'admin', 'administration'):
             dep = 'Administration Générale'
-        row = conn.execute("SELECT departement, signataire_nom, signataire_fonction, COALESCE(actif,1) FROM cachets_departements").fetchall()
+        # titre personnel (par utilisateur) — sinon défaut du département
+        _titre_perso = _get_user_cachet_titre(created_by) if created_by else ''
+        rows = conn.execute("SELECT departement, signataire_nom, signataire_fonction, COALESCE(actif,1) FROM cachets_departements").fetchall()
         match = None
-        for rr in row:
+        for rr in rows:
             if _n(rr[0]) == _n(dep):
                 match = rr; break
-        if match is None:
-            # département libre non configuré → cachet avec juste le nom du département
-            return {'cachet_dep': dep}
-        if not match[3]:
-            return {}
+        if match is not None and not match[3]:
+            return {}  # cachet désactivé pour ce département
+        _dep_label = match[0] if match else dep
+        _def_nom = (match[1] if match else '') or ''
+        _def_titre = (match[2] if match else '') or ''
         return {
-            'cachet_dep': match[0],
-            'cachet_signataire': match[1] or '',
-            'cachet_fonction': match[2] or '',
+            'cachet_dep': _dep_label,
+            'cachet_signataire': full_name or _def_nom,
+            'cachet_fonction': _titre_perso or _def_titre,
         }
     except Exception as _e:
         print("[v287 _cachet_fields_for]", _e, flush=True)
@@ -22832,6 +22876,13 @@ def my_signature_page():
         sig_data = (request.form.get('signature_data', '') or '').strip()
         action = request.form.get('action', 'save')
         conn = _gdb()
+        if action == 'titre':
+            # v290 : enregistrement du titre personnel pour le cachet
+            _titre = (request.form.get('titre', '') or '').strip()
+            _set_user_cachet_titre(user['id'], _titre, user['full_name'], user['role'])
+            conn.close()
+            flash("✅ Titre du cachet enregistré : « %s »" % (_titre or '—'), "success")
+            return redirect('/my/signature')
         if action == 'delete':
             conn.execute("DELETE FROM user_signatures WHERE user_id=?", (user['id'],))
             conn.commit()
@@ -22858,9 +22909,11 @@ def my_signature_page():
         _cc.close()
         if _rr: _sig_upd = _rr['updated_at']
     except Exception: _sig_upd = None
+    _titre_perso = _get_user_cachet_titre(user['id'])  # v290 : titre pour le cachet
     return render_template('my_signature.html', page='my_signature',
         sig_data=_sig_data or '',
         sig_updated=_sig_upd,
+        cachet_titre=_titre_perso,
         user=user)
 
 

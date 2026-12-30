@@ -23,6 +23,20 @@ canvas { border:2px dashed #f29f2f; border-radius:10px; background:#fffef0; curs
     </div>
 </div>
 
+<!-- v290 : TITRE POUR LE CACHET -->
+<div class="sig-card">
+    <h3>🏷️ Mon titre sur le cachet</h3>
+    <p style="color:#666;font-size:12px;margin:0 0 10px">
+        Ce titre apparaît sous votre nom dans le cachet de vos documents (ex. « Directeur Général », « Comptable », « Caissière », « Chef d'agence »). Votre nom, lui, est repris automatiquement de votre compte : <b>{{ user.full_name }}</b>.
+    </p>
+    <form method="post" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <input type="hidden" name="action" value="titre">
+        <input type="text" name="titre" value="{{ cachet_titre or '' }}" placeholder="Ex: Directeur Général"
+               style="flex:1;min-width:220px;padding:9px;border:1.5px solid #ddd;border-radius:7px">
+        <button type="submit" class="btn btn-save">💾 Enregistrer le titre</button>
+    </form>
+</div>
+
 {% if sig_data %}
 <!-- SIGNATURE ENREGISTRÉE -->
 <div class="sig-card">
