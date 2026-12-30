@@ -15,7 +15,7 @@
 </div>
 
 <div class="card"><div class="card-body">
-<form method="post" id="devisForm" onsubmit="var b=this.querySelector('button[type=submit]'); if(b){setTimeout(function(){b.disabled=true;b.textContent='⏳ Création…';},0);} return true;">
+<form method="post" id="devisForm" onsubmit="return devisSubmitGuard(this);">
     <div class="form-row">
         <div class="form-group"><label>Type de document</label>
             <select name="doc_type">
@@ -126,6 +126,7 @@
             <div style="flex:0 0 100px"><label style="font-size:11px">Prix unit.</label><input type="number" name="item_1_prix" id="prix_1" step="1" value="0"></div>
             <div style="flex:0 0 80px"><label style="font-size:11px">Remise</label><input type="number" name="item_1_remise" value="0"></div>
             <div style="flex:0 0 110px"><label style="font-size:11px">Prix total</label><div class="line-total" style="font-weight:700;color:#1a3a5c;padding:9px 6px;text-align:right;background:#f4f7f6;border-radius:7px">0 F</div></div>
+            <button type="button" onclick="removeItemRow(this)" title="Supprimer la ligne" style="background:none;border:none;color:#c53030;cursor:pointer;font-size:18px;padding:4px">×</button>
         </div>
     </div>
     <datalist id="stockList">{% for s in stock_items %}<option value="{{ s.name }}">{% endfor %}</datalist>
@@ -210,17 +211,18 @@ window.applyCreatorSig = function(){
     var sb=document.getElementById('devisSubmitBtn'); if(sb) sb.disabled=false;
 };
 {% endif %}
-(function(){
-    var f=document.getElementById('devisForm'); if(!f) return;
-    f.addEventListener('submit', function(e){
-        var sig=document.getElementById('creatorSig');
-        if(!sig || !sig.value){
-            e.preventDefault();
-            alert("✍️ Vous devez apposer votre signature avant d'enregistrer le document.");
-            return false;
-        }
-    }, true);
-})();
+window.devisSubmitGuard = function(f){
+    var sig = document.getElementById('creatorSig');
+    if(!sig || !sig.value){
+        alert("✍️ Vous devez apposer votre signature avant d'enregistrer le document.\n\nCliquez sur le bouton vert « ✍️ Apposer ma signature » juste au-dessus du bouton « Créer le document ».");
+        var g = document.getElementById('sigGate');
+        if(g){ g.style.boxShadow='0 0 0 3px rgba(197,48,48,.35)'; g.scrollIntoView({behavior:'smooth', block:'center'}); }
+        return false;
+    }
+    var b = f.querySelector('button[type=submit]');
+    if(b){ setTimeout(function(){ b.disabled=true; b.textContent='⏳ Création…'; }, 0); }
+    return true;
+};
 </script>
 <script>
 // v161 : cumul des montants en direct
@@ -316,10 +318,26 @@ function addItem() {
         <div style="flex:0 0 100px"><input type="number" name="item_${itemCount}_prix" id="prix_${itemCount}" step="1" value="0"></div>
         <div style="flex:0 0 80px"><input type="number" name="item_${itemCount}_remise" value="0"></div>
         <div style="flex:0 0 110px"><div class="line-total" style="font-weight:700;color:#1a3a5c;padding:9px 6px;text-align:right;background:#f4f7f6;border-radius:7px">0 F</div></div>
-        <button type="button" onclick="this.closest('.item-row').remove(); if(window._recalcDevis)window._recalcDevis();" style="background:none;border:none;color:#c53030;cursor:pointer;font-size:18px;padding:4px">×</button>
+        <button type="button" onclick="removeItemRow(this)" title="Supprimer la ligne" style="background:none;border:none;color:#c53030;cursor:pointer;font-size:18px;padding:4px">×</button>
     </div>`;
     document.getElementById('items').insertAdjacentHTML('beforeend', html);
     if (window._recalcDevis) window._recalcDevis(); // v161 : maj cumul à l'ajout d'une ligne
+}
+// v290 : suppression d'une ligne ; si c'est la dernière, on la vide au lieu de la retirer
+function removeItemRow(btn){
+    var row = btn.closest('.item-row');
+    if(!row) return;
+    var rows = document.querySelectorAll('#items .item-row');
+    if(rows.length > 1){
+        row.remove();
+    } else {
+        // dernière ligne : on vide les champs au lieu de supprimer
+        row.querySelectorAll('input').forEach(function(inp){
+            inp.value = (inp.type === 'number') ? (inp.name.indexOf('_qty') > -1 ? '1' : '0') : '';
+        });
+        var lt = row.querySelector('.line-total'); if(lt) lt.textContent = '0 F';
+    }
+    if(window._recalcDevis) window._recalcDevis();
 }
 // v161 : recherche client par code/nom — sélectionne le client correspondant
 function filterClientSelect(){

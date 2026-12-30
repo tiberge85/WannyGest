@@ -111,6 +111,7 @@
             <div style="flex:0 0 100px"><label style="font-size:11px">Prix</label><input type="number" name="item_{{ loop.index }}_prix" id="prix_{{ loop.index }}" value="{{ item.prix }}" step="1"></div>
             <div style="flex:0 0 80px"><label style="font-size:11px">Remise</label><input type="number" name="item_{{ loop.index }}_remise" value="{{ item.remise or 0 }}"></div>
             <div style="flex:0 0 110px"><label style="font-size:11px">Prix total</label><div class="line-total" style="font-weight:700;color:#1a3a5c;padding:9px 6px;text-align:right;background:#f4f7f6;border-radius:7px">0 F</div></div>
+            <button type="button" onclick="removeItemRow(this)" title="Supprimer la ligne" style="background:none;border:none;color:#c53030;cursor:pointer;font-size:18px">×</button>
             {% else %}
             <div style="flex:3"><input type="text" name="item_{{ loop.index }}_designation" id="desig_{{ loop.index }}" value="{{ item.designation }}" required></div>
             <div style="flex:2"><input type="text" name="item_{{ loop.index }}_detail" id="detail_{{ loop.index }}" value="{{ item.detail or '' }}"></div>
@@ -118,7 +119,7 @@
             <div style="flex:0 0 100px"><input type="number" name="item_{{ loop.index }}_prix" id="prix_{{ loop.index }}" value="{{ item.prix }}" step="1"></div>
             <div style="flex:0 0 80px"><input type="number" name="item_{{ loop.index }}_remise" value="{{ item.remise or 0 }}"></div>
             <div style="flex:0 0 110px"><div class="line-total" style="font-weight:700;color:#1a3a5c;padding:9px 6px;text-align:right;background:#f4f7f6;border-radius:7px">0 F</div></div>
-            <button type="button" onclick="this.parentElement.remove(); if(window._recalcDevis)window._recalcDevis();" style="background:none;border:none;color:#c53030;cursor:pointer;font-size:18px">×</button>
+            <button type="button" onclick="removeItemRow(this)" title="Supprimer la ligne" style="background:none;border:none;color:#c53030;cursor:pointer;font-size:18px">×</button>
             {% endif %}
         </div>
     {% endfor %}
@@ -358,8 +359,17 @@ function addItem(){itemCount++;document.getElementById('items').insertAdjacentHT
     <div style="flex:0 0 100px"><input type="number" name="item_${itemCount}_prix" id="prix_${itemCount}" step="1" value="0"></div>
     <div style="flex:0 0 80px"><input type="number" name="item_${itemCount}_remise" value="0"></div>
     <div style="flex:0 0 110px"><div class="line-total" style="font-weight:700;color:#1a3a5c;padding:9px 6px;text-align:right;background:#f4f7f6;border-radius:7px">0 F</div></div>
-    <button type="button" onclick="this.closest('.item-row').remove(); if(window._recalcDevis)window._recalcDevis();" style="background:none;border:none;color:#c53030;cursor:pointer;font-size:18px">×</button></div>`);
+    <button type="button" onclick="removeItemRow(this)" title="Supprimer la ligne" style="background:none;border:none;color:#c53030;cursor:pointer;font-size:18px">×</button></div>`);
     if(window._recalcDevis)window._recalcDevis();}
+// v290 : suppression d'une ligne ; si c'est la dernière, on la vide au lieu de la retirer
+function removeItemRow(btn){
+    var row=btn.closest('.item-row'); if(!row) return;
+    var rows=document.querySelectorAll('#items .item-row');
+    if(rows.length>1){ row.remove(); }
+    else { row.querySelectorAll('input').forEach(function(inp){ inp.value=(inp.type==='number')?(inp.name.indexOf('_qty')>-1?'1':'0'):''; });
+           var lt=row.querySelector('.line-total'); if(lt) lt.textContent='0 F'; }
+    if(window._recalcDevis)window._recalcDevis();
+}
 // v172 : détermine le palier de prix selon le type (statut) du client sélectionné
 function _clientTier(){
     var sel=document.getElementById('clientSel');var st='';var tier='';
