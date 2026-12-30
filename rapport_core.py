@@ -144,8 +144,12 @@ class CachetFlowable(Flowable):
         c.drawCentredString(cx, y, self.regime); y -= 2.6*mm
         c.setStrokeColor(sep_col); c.setLineWidth(0.5); c.setDash(1.2, 1.2)
         c.line(6*mm, y, W-6*mm, y); c.setDash(); y -= 3.2*mm
-        # département (service) mis en avant
-        c.setFillColor(title_col); c.setFont('Helvetica-Bold', 8.6)
+        # département (service) mis en avant — taille auto pour tenir dans la largeur
+        c.setFillColor(title_col)
+        _maxw = W - 8*mm; _dfs = 8.6
+        while _dfs > 5.0 and c.stringWidth(self.dep, 'Helvetica-Bold', _dfs) > _maxw:
+            _dfs -= 0.3
+        c.setFont('Helvetica-Bold', _dfs)
         c.drawCentredString(cx, y, self.dep); y -= 2.5*mm
         # nom · titre de la personne
         if self.nom or self.titre:
@@ -197,6 +201,34 @@ class MentionFlowable(Flowable):
             c.setFont('Helvetica', 5.2)
             c.drawCentredString(cx, H-14.4*mm, "le " + self.date_str)
         c.restoreState()
+
+
+def make_cachet_flowable(dep, nom='', titre='', sig_b64='', style='bleu', width_mm=60.0):
+    """v291 : fabrique un CachetFlowable réutilisable sur n'importe quel document.
+    Décode la signature (base64 dataURL) en JPEG temporaire et l'intègre au cachet.
+    Retourne None si pas de département."""
+    if not (dep or '').strip():
+        return None
+    sig_path = None
+    try:
+        if sig_b64 and str(sig_b64).startswith('data:image'):
+            import base64 as _b64, io as _io, tempfile as _tmp
+            from PIL import Image as _PILImg
+            raw = _b64.b64decode(sig_b64.split(',', 1)[1])
+            pil = _PILImg.open(_io.BytesIO(raw))
+            if pil.mode == 'RGBA':
+                bg = _PILImg.new('RGB', pil.size, (255, 255, 255)); bg.paste(pil, mask=pil.split()[3]); pil = bg
+            elif pil.mode != 'RGB':
+                pil = pil.convert('RGB')
+            _sf = _tmp.NamedTemporaryFile(suffix='.jpg', delete=False); _sf.close()
+            pil.save(_sf.name, 'JPEG', quality=92); sig_path = _sf.name
+    except Exception:
+        sig_path = None
+    try:
+        return CachetFlowable(dep, signataire=nom, fonction=titre, style=style,
+                              sig_img_path=sig_path, width_mm=width_mm)
+    except Exception:
+        return None
 
 
 # ======================== UTILITAIRES ========================
@@ -3358,7 +3390,7 @@ def generate_devis_pdf(devis_data, output_path, logo_path=None, doc_params=None)
 # BON DE LIVRAISON — Document officiel remis au client en fin de chantier
 # =============================================================================
 
-def generate_bon_livraison_pdf(inter_data, output_path, logo_path=None):
+def generate_bon_livraison_pdf(inter_data, output_path, logo_path=None, cachet=None):
     """Génère un bon de livraison PDF signé par coordinateur + client + technicien.
     
     inter_data dict must include:
@@ -3508,7 +3540,19 @@ def generate_bon_livraison_pdf(inter_data, output_path, logo_path=None):
     ]))
     story.append(st)
     story.append(Spacer(1, 4*mm))
-    
+
+    # v291 : cachet du créateur (dept + nom + titre + signature)
+    if cachet:
+        try:
+            _cf = make_cachet_flowable(cachet.get('dep'), cachet.get('nom'),
+                                       cachet.get('titre'), cachet.get('sig'))
+            if _cf:
+                from reportlab.lib.styles import ParagraphStyle as _PS
+                story.append(Paragraph("<i>Cachet</i>", _PS('cchl', fontSize=9, fontName='Helvetica-Oblique')))
+                story.append(Spacer(1, 1.5*mm)); story.append(_cf)
+        except Exception as _ce:
+            print("[bon_livraison cachet]", _ce, flush=True)
+
     # Footer
     def _footer(canv, doc_):
         canv.saveState()

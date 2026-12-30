@@ -13301,6 +13301,55 @@ def _cachet_fields_for(conn, created_by=None, override_dep=None):
         return {}
 
 
+def _cachet_block(conn, user_id):
+    """v291 : données du cachet d'un créateur (dept + nom + titre + sa signature enregistrée)
+    pour l'apposer sur n'importe quel document. Retourne None si pas de cachet."""
+    try:
+        cf = _cachet_fields_for(conn, user_id)
+        if not cf or not cf.get('cachet_dep'):
+            return None
+        return {
+            'dep': cf.get('cachet_dep', ''),
+            'nom': cf.get('cachet_signataire', ''),
+            'titre': cf.get('cachet_fonction', ''),
+            'sig': _get_user_signature(user_id) or '',
+        }
+    except Exception as _e:
+        print("[v291 _cachet_block]", _e, flush=True)
+        return None
+
+
+def _current_uid():
+    """v291 : id utilisateur courant, sûr même hors contexte de requête."""
+    try:
+        from flask import has_request_context
+        if has_request_context():
+            return session.get('user_id')
+    except Exception:
+        pass
+    return None
+
+
+def _append_cachet_to_story(story, user_id):
+    """v291 : ajoute le cachet du créateur (dept + nom + titre + signature) à une story reportlab."""
+    try:
+        _cc = _gdb(); _cach = _cachet_block(_cc, user_id); _cc.close()
+        if not _cach:
+            return
+        from rapport_core import make_cachet_flowable
+        _cf = make_cachet_flowable(_cach.get('dep'), _cach.get('nom'), _cach.get('titre'), _cach.get('sig'))
+        if not _cf:
+            return
+        from reportlab.platypus import Spacer as _Sp, Paragraph as _Pg
+        from reportlab.lib.styles import ParagraphStyle as _PS
+        from reportlab.lib.units import mm as _mm
+        story.append(_Sp(1, 4*_mm))
+        story.append(_Pg("<i>Cachet</i>", _PS('cchlbl', fontSize=9, fontName='Helvetica-Oblique')))
+        story.append(_Sp(1, 1.5*_mm)); story.append(_cf)
+    except Exception as _e:
+        print("[v291 append cachet]", _e, flush=True)
+
+
 @app.route('/admin/cachets', methods=['GET', 'POST'])
 @permission_required_any('admin', 'users_manage')
 def admin_cachets():
@@ -15829,7 +15878,7 @@ def _generate_bulletin_pdf(pid):
         ('VALIGN',(0,0),(-1,-1),'TOP')]))
     story.extend([st, Spacer(1,6*mm)])
     story.append(Paragraph("Ce bulletin de paie doit être conservé sans limitation de durée (Art. 32.4 du Code du Travail de Côte d'Ivoire)", ParagraphStyle('f',fontSize=7,alignment=TA_CENTER,textColor=GREY)))
-    
+    _append_cachet_to_story(story, _current_uid())  # v291
     doc.build(story)
     return output
 
@@ -18035,7 +18084,7 @@ def _generate_intervention_fiche_pdf(inter, conn):
         story.append(Paragraph(
             f"<i>Document généré le {datetime.now().strftime('%d/%m/%Y à %H:%M')} — RAMYA Technologie &amp; Innovation, Abidjan</i>",
             ParagraphStyle('foot', fontSize=8, textColor=GREY, alignment=TA_CENTER)))
-        
+        _append_cachet_to_story(story, _current_uid())  # v291
         doc.build(story)
         buf.seek(0)
         filename = f"fiche-intervention-{inter.get('reference','sans-ref').replace('/','-')}.pdf"
@@ -18701,7 +18750,10 @@ def intervention_bon_livraison_pdf(iid):
     output = os.path.join(export_dir, f"BL-{inter['delivery_bon_ref']}.pdf")
     logo_r = next((os.path.join(BASE_DIR, n) for n in ["logo_ramya.png","logo_wannygest.png"]
                    if os.path.exists(os.path.join(BASE_DIR, n))), None)
-    generate_bon_livraison_pdf(inter, output, logo_path=logo_r)
+    try:
+        _cc = _gdb(); _cach = _cachet_block(_cc, session.get('user_id')); _cc.close()
+    except Exception: _cach = None
+    generate_bon_livraison_pdf(inter, output, logo_path=logo_r, cachet=_cach)
     return send_file(output, as_attachment=True,
                      download_name=f"BonLivraison-{inter['delivery_bon_ref']}.pdf")
 
@@ -18762,7 +18814,10 @@ def portail_bon_livraison(iid):
     output = os.path.join(export_dir, f"BL-{inter['delivery_bon_ref']}.pdf")
     logo_r = next((os.path.join(BASE_DIR, n) for n in ["logo_ramya.png","logo_wannygest.png"]
                    if os.path.exists(os.path.join(BASE_DIR, n))), None)
-    generate_bon_livraison_pdf(inter, output, logo_path=logo_r)
+    try:
+        _cc = _gdb(); _cach = _cachet_block(_cc, session.get('user_id')); _cc.close()
+    except Exception: _cach = None
+    generate_bon_livraison_pdf(inter, output, logo_path=logo_r, cachet=_cach)
     return send_file(output, as_attachment=True,
                      download_name=f"BonLivraison-{inter['delivery_bon_ref']}.pdf")
 
@@ -32419,7 +32474,7 @@ def project_fiche_pdf(pid):
     t = Table(sig_data, colWidths=[60*mm, 60*mm, 62*mm])
     t.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP')]))
     story.append(t)
-    
+    _append_cachet_to_story(story, _current_uid())  # v291
     doc.build(story)
     buf.seek(0)
     
