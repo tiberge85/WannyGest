@@ -45,6 +45,7 @@
 <a href="/rh/paie/{{ p.id }}/view" class="btn btn-outline btn-sm" style="font-size:9px">👁️</a>
 <a href="/rh/paie/{{ p.id }}/edit" class="btn btn-outline btn-sm" style="font-size:9px">✏️</a>
 <a href="/rh/paie/{{ p.id }}/pdf" class="btn btn-primary btn-sm" style="font-size:9px">📥</a>
+{% if p.status in ('partiellement_paye','valide_compta') %}<a href="/rh/paie/{{ p.id }}/versements" class="btn btn-sm" style="background:#8e44ad;color:#fff;font-size:9px" title="Voir / corriger les versements (paiements partiels)">💰</a>{% endif %}
 {% if p.status=='brouillon' %}<a href="/rh/paie/{{ p.id }}/status/en_attente_compta" class="btn btn-sm" style="background:#1A7A6D;color:#fff;font-size:9px" title="Envoyer à la comptabilité">📋</a>{% endif %}
 {% if p.status=='valide_compta' %}<a href="/rh/paie/{{ p.id }}/email" class="btn btn-sm" style="background:#e8672a;color:#fff;font-size:9px" title="Envoyer par email">📧</a>{% endif %}
 {% if p.published %}<span title="Diffusé à l'employé le {{ (p.publish_date or '')[:10] }}" style="font-size:11px;color:#6a1b9a">📤</span>{% else %}<form method="post" action="/rh/paie/{{ p.id }}/publish" style="display:inline" onsubmit="return confirm('Publier ce bulletin sur l\'accès de l\'employé (diffusion aujourd\'hui) ?')"><button type="submit" class="btn btn-sm" style="background:#6a1b9a;color:#fff;font-size:9px" title="Publier à l'employé">📤</button></form>{% endif %}

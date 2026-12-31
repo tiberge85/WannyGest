@@ -1,0 +1,57 @@
+{% extends "base.html" %}{% block title %}WannyGest - Versements paie{% endblock %}{% block content %}
+<div class="page-header" style="flex-wrap:wrap;gap:8px">
+    <h1 style="margin:0">💰 Versements — {{ p.employee_name or 'Bulletin' }}</h1>
+    <a href="/rh/paie" class="btn btn-outline btn-sm">← Paie</a>
+</div>
+
+<div class="card" style="max-width:860px"><div class="card-body">
+    <div style="background:#fff8e1;border:1px solid #f0c36d;border-radius:9px;padding:10px 14px;margin-bottom:16px;font-size:12.5px;color:#8a6d3b">
+        ⚠️ Modifier un versement ajuste aussi l'<b>écriture comptable</b>, la <b>trésorerie/caisse</b> et la <b>dépense</b> liées. À n'utiliser que pour corriger une erreur de saisie, sur une période non encore clôturée.
+    </div>
+
+    <table style="width:100%;font-size:13px;margin-bottom:18px">
+        <tr><td style="padding:4px 0;color:#888;width:30%">Employé</td><td><b>{{ p.employee_name or '-' }}</b></td></tr>
+        <tr><td style="padding:4px 0;color:#888">Période</td><td>{{ p.period or '-' }}</td></tr>
+        <tr><td style="padding:4px 0;color:#888">Net à payer</td><td><b>{{ '{:,.0f}'.format(net).replace(',', ' ') }} F</b></td></tr>
+        <tr><td style="padding:4px 0;color:#888">Déjà payé</td><td style="color:#2e7d32;font-weight:700">{{ '{:,.0f}'.format(paye).replace(',', ' ') }} F</td></tr>
+        <tr><td style="padding:4px 0;color:#888">Reste à payer</td><td style="color:{% if reste > 0 %}#c53030{% else %}#2e7d32{% endif %};font-weight:700">{{ '{:,.0f}'.format(reste).replace(',', ' ') }} F</td></tr>
+    </table>
+
+    {% if versements %}
+    <table style="width:100%;border-collapse:collapse;font-size:12.5px">
+        <thead><tr style="background:#1A7A6D;color:#fff">
+            <th style="padding:8px;text-align:left">Date</th>
+            <th style="padding:8px;text-align:left">Source</th>
+            <th style="padding:8px;text-align:left">Référence</th>
+            <th style="padding:8px;text-align:right">Montant (F)</th>
+            <th style="padding:8px;text-align:center">Actions</th>
+        </tr></thead>
+        <tbody>
+        {% for v in versements %}
+        <tr style="border-bottom:1px solid #eee">
+            <td style="padding:7px">{{ (v.date or '')[:10] }}</td>
+            <td style="padding:7px">{{ v.source_label or '—' }}</td>
+            <td style="padding:7px;color:#888;font-size:11px">{{ v.source_reference or '-' }}</td>
+            <td style="padding:7px;text-align:right">
+                <form method="post" action="/rh/paie/versement/{{ v.id }}/edit" style="display:flex;gap:6px;justify-content:flex-end;align-items:center">
+                    <input type="number" name="montant" value="{{ '{:.0f}'.format(v.amount or 0) }}" step="1" min="1"
+                           style="width:120px;padding:6px;border:1.5px solid #ddd;border-radius:6px;text-align:right">
+                    <button type="submit" class="btn btn-sm" style="background:#2e7d32;color:#fff" title="Enregistrer la correction">💾</button>
+                </form>
+            </td>
+            <td style="padding:7px;text-align:center">
+                <form method="post" action="/rh/paie/versement/{{ v.id }}/delete" style="display:inline"
+                      onsubmit="return confirm('Annuler ce versement de {{ '{:,.0f}'.format(v.amount or 0).replace(',', ' ') }} F ? La compta liée sera supprimée.')">
+                    <button type="submit" class="btn btn-sm" style="color:#c53030" title="Annuler ce versement">🗑️</button>
+                </form>
+            </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    <p style="font-size:11px;color:#888;margin-top:12px">💡 Modifiez le montant puis cliquez 💾. Le « déjà payé », le « reste » et le statut du bulletin se recalculent automatiquement.</p>
+    {% else %}
+    <p style="text-align:center;color:#999;padding:24px">Aucun versement enregistré pour ce bulletin. Les paiements se font depuis la validation en comptabilité.</p>
+    {% endif %}
+</div></div>
+{% endblock %}

@@ -15690,6 +15690,220 @@ def rh_paie_edit(pid):
     employees = get_all_employees()
     return render_template('rh_paie_view.html', page='paie', p=p, employees=employees, edit_mode=True)
 
+
+# ===================== MODIFICATION DES PAIEMENTS PARTIELS DE PAIE (v293) =====================
+_PAIE_VERS_ROLES = ('admin', 'dg', 'directeur', 'rh', 'directrice_rh',
+                    'comptable', 'comptabilite', 'caissiere')
+
+def _paie_vers_guard():
+    u = get_user_by_id(session['user_id']) if 'user_id' in session else None
+    if not u or (u.get('role') or '') not in _PAIE_VERS_ROLES:
+        return None
+    return u
+
+def _paie_resync_caisse(conn, cid):
+    """Recalcule caisses.solde_actuel depuis les opérations (comme la sync v115)."""
+    if not cid:
+        return
+    try:
+        e = conn.execute("SELECT COALESCE(SUM(amount),0) FROM caisse_operations WHERE caisse_id=? AND type='entree'", (cid,)).fetchone()[0] or 0
+        s = conn.execute("SELECT COALESCE(SUM(amount),0) FROM caisse_operations WHERE caisse_id=? AND type='sortie'", (cid,)).fetchone()[0] or 0
+        ti = conn.execute("SELECT COALESCE(SUM(amount),0) FROM caisse_operations WHERE dest_caisse_id=? AND type='transfert'", (cid,)).fetchone()[0] or 0
+        to = conn.execute("SELECT COALESCE(SUM(amount),0) FROM caisse_operations WHERE source_caisse_id=? AND type='transfert'", (cid,)).fetchone()[0] or 0
+        ini = conn.execute("SELECT solde_initial FROM caisses WHERE id=?", (cid,)).fetchone()
+        base = float(ini[0] or 0) if ini else 0
+        conn.execute("UPDATE caisses SET solde_actuel=? WHERE id=?", (base + e + ti - s - to, cid))
+    except Exception as _e:
+        print("[v293 resync caisse]", _e, flush=True)
+
+def _paie_recompute_status(conn, pid):
+    """Recalcule montant_paye (= somme des décaissements) + statut du bulletin."""
+    row = conn.execute("SELECT net_salary, status FROM payslips WHERE id=?", (pid,)).fetchone()
+    if not row:
+        return
+    net = float(row['net_salary'] or 0)
+    paye = conn.execute("SELECT COALESCE(SUM(amount),0) FROM depenses WHERE source_type='paie' AND source_id=?", (pid,)).fetchone()[0] or 0
+    paye = float(paye)
+    if paye <= 0.01:
+        new_status = 'en_attente_compta'
+    elif paye >= net - 0.01:
+        new_status = 'valide_compta'
+    else:
+        new_status = 'partiellement_paye'
+    conn.execute("UPDATE payslips SET montant_paye=?, status=? WHERE id=?", (paye, new_status, pid))
+
+def _paie_vers_apply(conn, dep_row, new_amount):
+    """Ajuste un versement (dépense 'paie') au nouveau montant, et toute sa compta liée."""
+    ref = dep_row['source_reference'] or ''        # PAIE-...
+    cid = dep_row['caisse_id']; bid = dep_row['bank_id']
+    amt = max(0.0, float(new_amount or 0))
+    # dépense
+    conn.execute("UPDATE depenses SET amount=? WHERE id=?", (amt, dep_row['id']))
+    # trésorerie
+    if ref:
+        conn.execute("UPDATE tresorerie_mouvements SET montant=? WHERE reference=?", (amt, ref))
+        conn.execute("UPDATE caisse_operations SET amount=? WHERE reference=?", (amt, ref))
+        # écriture legacy
+        conn.execute("UPDATE ecritures_comptables SET montant=? WHERE piece=?", (amt, ref))
+        # écriture Pro (compta_ecritures + lignes)
+        for er in conn.execute("SELECT id FROM compta_ecritures WHERE numero_piece=?", (ref,)).fetchall():
+            eid = er[0]
+            conn.execute("UPDATE compta_ecritures SET total_debit=?, total_credit=? WHERE id=?", (amt, amt, eid))
+            conn.execute("""UPDATE compta_lignes SET
+                debit = CASE WHEN debit>0 THEN ? ELSE 0 END,
+                credit = CASE WHEN credit>0 THEN ? ELSE 0 END
+                WHERE ecriture_id=?""", (amt, amt, eid))
+    _paie_resync_caisse(conn, cid)
+
+def _paie_vers_remove(conn, dep_row):
+    """Supprime un versement (dépense 'paie') et toute sa compta liée."""
+    ref = dep_row['source_reference'] or ''
+    cid = dep_row['caisse_id']
+    conn.execute("DELETE FROM depenses WHERE id=?", (dep_row['id'],))
+    if ref:
+        conn.execute("DELETE FROM tresorerie_mouvements WHERE reference=?", (ref,))
+        conn.execute("DELETE FROM caisse_operations WHERE reference=?", (ref,))
+        conn.execute("DELETE FROM ecritures_comptables WHERE piece=?", (ref,))
+        for er in conn.execute("SELECT id FROM compta_ecritures WHERE numero_piece=?", (ref,)).fetchall():
+            conn.execute("DELETE FROM compta_lignes WHERE ecriture_id=?", (er[0],))
+            conn.execute("DELETE FROM compta_ecritures WHERE id=?", (er[0],))
+    _paie_resync_caisse(conn, cid)
+
+@app.route('/rh/paie/<int:pid>/versements')
+@login_required
+def rh_paie_versements(pid):
+    """v293 : liste des versements (paiements partiels) d'un bulletin, pour correction."""
+    user = _paie_vers_guard()
+    if not user:
+        flash("Accès réservé (Admin, RH, Comptabilité).", "error"); return redirect('/rh/paie')
+    conn = _gdb()
+    p = conn.execute("""SELECT p.*, e.first_name||' '||e.last_name AS employee_name
+        FROM payslips p LEFT JOIN employees e ON p.employee_id=e.id WHERE p.id=?""", (pid,)).fetchone()
+    if not p:
+        conn.close(); flash("Bulletin introuvable.", "error"); return redirect('/rh/paie')
+    p = dict(p)
+    vers = [dict(r) for r in conn.execute("""SELECT d.*,
+        COALESCE(c.name, b.nom, '—') AS source_label
+        FROM depenses d
+        LEFT JOIN caisses c ON d.caisse_id=c.id
+        LEFT JOIN tresorerie_comptes_bancaires b ON d.bank_id=b.id
+        WHERE d.source_type='paie' AND d.source_id=? ORDER BY d.date, d.id""", (pid,)).fetchall()]
+    net = float(p.get('net_salary') or 0)
+    paye = sum(float(v.get('amount') or 0) for v in vers)
+    conn.close()
+    return render_template('paie_versements.html', page='paie', p=p, versements=vers,
+                           net=net, paye=paye, reste=max(0.0, net - paye))
+
+@app.route('/rh/paie/versement/<int:dep_id>/edit', methods=['POST'])
+@login_required
+def rh_paie_versement_edit(dep_id):
+    user = _paie_vers_guard()
+    if not user:
+        flash("Accès refusé.", "error"); return redirect('/rh/paie')
+    def _npm(v):
+        try: return float(str(v).replace('\xa0', '').replace(' ', '').replace(',', '.') or 0)
+        except Exception: return 0.0
+    new_amount = _npm(request.form.get('montant'))
+    conn = _gdb()
+    dep = conn.execute("SELECT * FROM depenses WHERE id=? AND source_type='paie'", (dep_id,)).fetchone()
+    if not dep:
+        conn.close(); flash("Versement introuvable.", "error"); return redirect('/rh/paie')
+    dep = dict(dep); pid = dep['source_id']
+    net = float(conn.execute("SELECT net_salary FROM payslips WHERE id=?", (pid,)).fetchone()[0] or 0)
+    autres = conn.execute("SELECT COALESCE(SUM(amount),0) FROM depenses WHERE source_type='paie' AND source_id=? AND id<>?", (pid, dep_id)).fetchone()[0] or 0
+    if new_amount <= 0:
+        conn.close(); flash("Montant invalide (doit être > 0, ou utilisez Supprimer).", "error")
+        return redirect(f'/rh/paie/{pid}/versements')
+    if new_amount + float(autres) > net + 0.01:
+        conn.close()
+        flash(f"⚠️ Le total dépasserait le net du bulletin ({net:,.0f} F). Maximum pour ce versement : {max(0, net-float(autres)):,.0f} F.".replace(',', ' '), "error")
+        return redirect(f'/rh/paie/{pid}/versements')
+    try:
+        _paie_vers_apply(conn, dep, new_amount)
+        _paie_recompute_status(conn, pid)
+        conn.commit()
+        try: log_activity(session['user_id'], user['full_name'], 'Paie', f"Versement {dep.get('source_reference','')} corrigé → {new_amount:,.0f} F", request.remote_addr)
+        except Exception: pass
+        flash(f"✅ Versement corrigé : {new_amount:,.0f} F (compta ajustée).".replace(',', ' '), "success")
+    except Exception as _e:
+        conn.rollback(); print("[v293 vers edit]", _e, flush=True)
+        flash(f"Erreur : {_e}", "error")
+    conn.close()
+    return redirect(f'/rh/paie/{pid}/versements')
+
+@app.route('/rh/paie/versement/<int:dep_id>/delete', methods=['POST'])
+@login_required
+def rh_paie_versement_delete(dep_id):
+    user = _paie_vers_guard()
+    if not user:
+        flash("Accès refusé.", "error"); return redirect('/rh/paie')
+    conn = _gdb()
+    dep = conn.execute("SELECT * FROM depenses WHERE id=? AND source_type='paie'", (dep_id,)).fetchone()
+    if not dep:
+        conn.close(); flash("Versement introuvable.", "error"); return redirect('/rh/paie')
+    dep = dict(dep); pid = dep['source_id']
+    try:
+        _paie_vers_remove(conn, dep)
+        _paie_recompute_status(conn, pid)
+        conn.commit()
+        try: log_activity(session['user_id'], user['full_name'], 'Paie', f"Versement {dep.get('source_reference','')} annulé", request.remote_addr)
+        except Exception: pass
+        flash("✅ Versement annulé (bulletin et compta mis à jour).", "success")
+    except Exception as _e:
+        conn.rollback(); print("[v293 vers del]", _e, flush=True)
+        flash(f"Erreur : {_e}", "error")
+    conn.close()
+    return redirect(f'/rh/paie/{pid}/versements')
+
+
+# ===================== PAIE MULTI-AGENCES (console centralisée) — v294 =====================
+def _agency_conn(aid):
+    """Connexion directe à la base d'une agence donnée (lecture multi-agences)."""
+    import sqlite3 as _sq
+    from models import agency_db_path
+    c = _sq.connect(agency_db_path(aid), timeout=10.0); c.row_factory = _sq.Row
+    return c
+
+@app.route('/rh/paie-multi')
+@login_required
+def rh_paie_multi():
+    """v294 : vue centralisée des paies de TOUTES les agences, depuis l'agence principale.
+    RH/Compta peuvent basculer vers une agence (sous le rôle équivalent) pour la traiter."""
+    user = get_user_by_id(session['user_id'])
+    if not user or (user.get('role') or '') not in _SWITCH_ROLES:
+        flash("Accès réservé (Admin, RH, Comptabilité).", "error"); return redirect('/rh/paie')
+    from models import list_agencies
+    period = (request.args.get('period', '') or '').strip()
+    home_id = int(session.get('_agency_home_id', session.get('agency_id', 1)) or 1)
+    data = []
+    for a in list_agencies():
+        aid = a['id']; rows = []
+        try:
+            c = _agency_conn(aid)
+            if period:
+                rr = c.execute("""SELECT p.id, p.period, p.net_salary, COALESCE(p.montant_paye,0) AS montant_paye,
+                    p.status, e.first_name||' '||e.last_name AS employee_name, e.matricule
+                    FROM payslips p LEFT JOIN employees e ON p.employee_id=e.id
+                    WHERE p.period=? ORDER BY e.last_name""", (period,)).fetchall()
+            else:
+                rr = c.execute("""SELECT p.id, p.period, p.net_salary, COALESCE(p.montant_paye,0) AS montant_paye,
+                    p.status, e.first_name||' '||e.last_name AS employee_name, e.matricule
+                    FROM payslips p LEFT JOIN employees e ON p.employee_id=e.id
+                    ORDER BY p.period DESC, e.last_name LIMIT 400""").fetchall()
+            rows = [dict(r) for r in rr]; c.close()
+        except Exception as _e:
+            print("[v294 paie-multi]", aid, _e, flush=True)
+        net = sum(float(r['net_salary'] or 0) for r in rows)
+        paye = sum(float(r['montant_paye'] or 0) for r in rows)
+        data.append({'agency': a, 'rows': rows, 'nb': len(rows), 'net': net, 'paye': paye,
+            'reste': max(0.0, net - paye),
+            'en_attente': sum(1 for r in rows if r['status'] == 'en_attente_compta'),
+            'partiel': sum(1 for r in rows if r['status'] == 'partiellement_paye'),
+            'valide': sum(1 for r in rows if r['status'] == 'valide_compta'),
+            'is_home': aid == home_id})
+    return render_template('paie_multi.html', page='paie_multi', data=data, period=period,
+                           can_switch=_can_switch_agency())
+
 def _generate_bulletin_pdf(pid):
     """Generate bulletin PDF and return file path."""
     p = get_payslip_detail_v2(pid)
@@ -41811,15 +42025,24 @@ def super_admin_agences():
     return render_template('super_admin_agences.html', agences=agences)
 
 
+_SWITCH_ROLES = ('admin', 'dg', 'directeur', 'rh', 'directrice_rh', 'comptable', 'comptabilite')
+# v294 : rôle équivalent à retrouver dans l'agence cible selon le rôle d'origine
+_SWITCH_ROLE_MAP = {
+    'rh': ('rh', 'directrice_rh'), 'directrice_rh': ('directrice_rh', 'rh'),
+    'comptable': ('comptable', 'comptabilite'), 'comptabilite': ('comptabilite', 'comptable'),
+    'admin': ('admin', 'dg'), 'dg': ('dg', 'admin'), 'directeur': ('directeur', 'dg', 'admin'),
+}
+
 def _can_switch_agency():
-    """v191 : qui peut basculer d'agence en cours de session.
-    Réservé à l'admin de l'agence principale (super admin). Une fois une bascule
-    active, l'accès reste ouvert pour pouvoir changer d'agence ou revenir."""
+    """v191/v294 : qui peut basculer d'agence en cours de session.
+    Admin/DG, mais aussi RH et Comptabilité de l'agence principale (pour traiter la paie
+    de toutes les agences). Une fois une bascule active, l'accès reste ouvert."""
     try:
         u = get_user_by_id(session.get('user_id'))
-        if not u or u['role'] not in ('admin', 'dg'):
+        if not u or (u.get('role') or '') not in _SWITCH_ROLES:
             return False
-        return _is_super_admin() or bool(session.get('_agency_switch_active'))
+        home = int(session.get('_agency_home_id', session.get('agency_id', 1)) or 1)
+        return home == 1 or bool(session.get('_agency_switch_active'))
     except Exception:
         return False
 
@@ -41847,8 +42070,14 @@ def admin_switch_agency():
     if not session.get('_agency_switch_active'):
         session['_agency_home_id'] = int(session.get('agency_id', 1) or 1)
         session['_agency_home_user'] = session.get('user_id')
+        _hu = get_user_by_id(session.get('user_id'))
+        session['_agency_home_role'] = ((_hu.get('role') if _hu else '') or '')
     home_id = int(session.get('_agency_home_id', 1) or 1)
     home_user = session.get('_agency_home_user')
+    home_role = (session.get('_agency_home_role') or '').lower()
+    _next = (request.form.get('next', '') or '').strip()
+    if not (_next.startswith('/') and not _next.startswith('//')):
+        _next = ''
 
     # Retour à l'agence d'origine → restaurer l'identité initiale
     if target == home_id:
@@ -41858,29 +42087,37 @@ def admin_switch_agency():
         session.pop('_agency_switch_active', None)
         session.pop('_agency_home_id', None)
         session.pop('_agency_home_user', None)
+        session.pop('_agency_home_role', None)
         session['last_active'] = datetime.now().isoformat()
         flash(f"Retour à l'agence « {agences[target]['nom']} ».", "success")
-        return redirect(url_for('dashboard'))
+        return redirect(_next or url_for('dashboard'))
 
-    # Bascule vers une autre agence : s'identifier comme administrateur de cette agence
+    # Bascule vers une autre agence : s'identifier avec le RÔLE ÉQUIVALENT dans cette agence
     session['agency_id'] = target
     conn = _gdb()  # routé vers la base de l'agence cible
+    row = None
+    _target_roles = _SWITCH_ROLE_MAP.get(home_role, ('admin', 'dg'))
     try:
-        row = conn.execute("""SELECT id, full_name FROM users
-            WHERE COALESCE(is_active,1)=1 AND role IN ('admin','dg')
-            ORDER BY (role='admin') DESC, id LIMIT 1""").fetchone()
+        _ph = ','.join('?' for _ in _target_roles)
+        row = conn.execute(f"""SELECT id, full_name, role FROM users
+            WHERE COALESCE(is_active,1)=1 AND role IN ({_ph})
+            ORDER BY id LIMIT 1""", _target_roles).fetchone()
+        if not row:  # repli : admin/dg
+            row = conn.execute("""SELECT id, full_name, role FROM users
+                WHERE COALESCE(is_active,1)=1 AND role IN ('admin','dg')
+                ORDER BY (role='admin') DESC, id LIMIT 1""").fetchone()
     except Exception:
         row = None
     conn.close()
     if not row:
         session['agency_id'] = home_id  # annuler la bascule
-        flash("Cette agence n'a pas de compte administrateur actif : bascule impossible.", "error")
+        flash("Cette agence n'a pas de compte actif compatible : bascule impossible.", "error")
         return redirect(request.referrer or url_for('dashboard'))
     session['user_id'] = row['id']
     session['_agency_switch_active'] = True
     session['last_active'] = datetime.now().isoformat()
-    flash(f"Agence active : « {agences[target]['nom']} » — vous agissez en tant qu'administrateur de cette agence.", "success")
-    return redirect(url_for('dashboard'))
+    flash(f"Agence active : « {agences[target]['nom']} » — vous agissez en tant que {row['role']} de cette agence.", "success")
+    return redirect(_next or url_for('dashboard'))
 
 @app.context_processor
 def _inject_agency_context():
