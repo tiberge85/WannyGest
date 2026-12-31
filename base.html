@@ -1997,5 +1997,30 @@ window.fillClientCode = function(codeEl, opts){
   if(document.readyState!=='loading') init(); else document.addEventListener('DOMContentLoaded', init);
 })();
 </script>
+<style>
+.month-head{cursor:pointer;user-select:none}
+.month-head:hover > td{filter:brightness(0.96)}
+.mh-ic{display:inline-block;width:14px;font-size:11px;transition:transform .15s}
+.mh-ct{font-weight:500;color:#5a8f85;font-size:11px;margin-left:8px}
+</style>
+<script>
+/* Accordéon par mois — partagé dans tout le programme */
+function _mhRows(el){var out=[],r=el.nextElementSibling;while(r&&!(r.classList&&r.classList.contains('month-head'))){out.push(r);r=r.nextElementSibling;}return out;}
+function toggleMonth(el){var c=el.classList.toggle('collapsed');var ic=el.querySelector('.mh-ic');if(ic)ic.textContent=c?'▸':'▾';_mhRows(el).forEach(function(r){r.style.display=c?'none':'';});}
+(function(){
+  function initMonths(){
+    document.querySelectorAll('.month-head').forEach(function(h){
+      if(!h.getAttribute('onclick')) h.addEventListener('click',function(){toggleMonth(h);});
+      var ct=h.querySelector('.mh-ct'); if(ct && !ct.textContent) ct.textContent='('+_mhRows(h).length+')';
+    });
+    /* Replie tout sauf le mois le plus récent de chaque tableau */
+    document.querySelectorAll('table').forEach(function(t){
+      var hs=t.querySelectorAll('.month-head');
+      hs.forEach(function(h,i){ if(i>0 && !h.classList.contains('collapsed')) toggleMonth(h); });
+    });
+  }
+  if(document.readyState!=='loading') initMonths(); else document.addEventListener('DOMContentLoaded', initMonths);
+})();
+</script>
 </body>
 </html>

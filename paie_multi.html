@@ -47,7 +47,7 @@
         {% set nsp = namespace(mois='__') %}
         {% for r in d.rows[:80] %}
         {% if r.period != nsp.mois %}{% set nsp.mois = r.period %}
-        <tr><td colspan="5" style="background:#eef6f4;padding:6px 8px;font-weight:700;color:#1A7A6D;border-top:2px solid #1A7A6D">📅 {{ r.period | mois_fr }}</td></tr>
+        <tr class="month-head" onclick="toggleMonth(this)"><td colspan="5" style="background:#eef6f4;padding:6px 8px;font-weight:700;color:#1A7A6D;border-top:2px solid #1A7A6D"><span class="mh-ic">▾</span> 📅 {{ r.period | mois_fr }}<span class="mh-ct"></span></td></tr>
         {% endif %}
         <tr style="border-bottom:1px solid #eee">
             <td style="padding:5px">{{ r.employee_name or '-' }}</td>

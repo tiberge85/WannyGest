@@ -113,7 +113,7 @@ setInterval(refreshNotifCounter, 20000);
 <thead><tr><th>Employé</th><th>Type</th><th>Du</th><th>Au</th><th>Jours</th><th>Motif</th><th>Statut</th><th>Actions</th></tr></thead>
 <tbody>{% set nsl = namespace(mois='__') %}{% for l in leaves %}
 {% set _ml = (l.created_at or l.start_date or '')[:7] %}
-{% if _ml != nsl.mois %}{% set nsl.mois = _ml %}<tr><td colspan="8" style="background:#eef6f4;padding:6px 10px;font-weight:700;color:#1A7A6D;border-top:2px solid #1A7A6D">📅 {{ (l.created_at or l.start_date) | mois_fr }}</td></tr>{% endif %}
+{% if _ml != nsl.mois %}{% set nsl.mois = _ml %}<tr class="month-head" onclick="toggleMonth(this)"><td colspan="8" style="background:#eef6f4;padding:6px 10px;font-weight:700;color:#1A7A6D;border-top:2px solid #1A7A6D"><span class="mh-ic">▾</span> 📅 {{ (l.created_at or l.start_date) | mois_fr }}<span class="mh-ct"></span></td></tr>{% endif %}
 <tr>
 <td><strong>{{ l.employee_name }}</strong></td><td>{{ l.leave_type }}</td><td>{{ l.start_date }}</td><td>{{ l.end_date }}</td><td>{{ l.days }}</td>
 <td style="font-size:12px">{{ l.reason or '-' }}</td>

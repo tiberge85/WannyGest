@@ -58,7 +58,7 @@
         {% set nsp = namespace(mois='__') %}
         {% for d in demandes %}
         {% set _mp = (d.created_at or d.date_debut or '')[:7] %}
-        {% if _mp != nsp.mois %}{% set nsp.mois = _mp %}<tr><td colspan="{% if is_rh %}7{% else %}5{% endif %}" style="background:#eef6f4;padding:6px 10px;font-weight:700;color:#1A7A6D;border-top:2px solid #1A7A6D">📅 {{ (d.created_at or d.date_debut) | mois_fr }}</td></tr>{% endif %}
+        {% if _mp != nsp.mois %}{% set nsp.mois = _mp %}<tr class="month-head" onclick="toggleMonth(this)"><td colspan="{% if is_rh %}7{% else %}5{% endif %}" style="background:#eef6f4;padding:6px 10px;font-weight:700;color:#1A7A6D;border-top:2px solid #1A7A6D"><span class="mh-ic">▾</span> 📅 {{ (d.created_at or d.date_debut) | mois_fr }}<span class="mh-ct"></span></td></tr>{% endif %}
         <tr style="border-bottom:1px solid #eee;vertical-align:top">
             {% if is_rh %}<td style="padding:8px 12px"><strong>{{ d.user_name or '-' }}</strong><div style="font-size:10px;color:#888">{{ d.created_at[:16] if d.created_at else '' }}</div></td>{% endif %}
             <td style="padding:8px 12px">{{ d.type or 'permission' }}</td>

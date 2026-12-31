@@ -202,7 +202,7 @@ function ceProjPick(id,el){document.getElementById('cePj').value=el.getAttribute
 <thead><tr><th>N°</th><th>Date</th><th>Bénéficiaire</th><th>💰 Caisse</th><th>Motif</th><th style="text-align:right">Montant</th><th>Statut</th><th>Actions</th></tr></thead>
 <tbody>{% set nss = namespace(mois='__') %}{% for s in sorties %}
 {% set _ms = (s.created_at or s.date or '')[:7] %}
-{% if _ms != nss.mois %}{% set nss.mois = _ms %}<tr><td colspan="8" style="background:#eef6f4;padding:6px 10px;font-weight:700;color:#1A7A6D;border-top:2px solid #1A7A6D">📅 {{ (s.created_at or s.date) | mois_fr }}</td></tr>{% endif %}
+{% if _ms != nss.mois %}{% set nss.mois = _ms %}<tr class="month-head" onclick="toggleMonth(this)"><td colspan="8" style="background:#eef6f4;padding:6px 10px;font-weight:700;color:#1A7A6D;border-top:2px solid #1A7A6D"><span class="mh-ic">▾</span> 📅 {{ (s.created_at or s.date) | mois_fr }}<span class="mh-ct"></span></td></tr>{% endif %}
 <tr>
 <td style="font-size:10px;font-weight:600">{{ s.reference }}</td>
 <td style="font-size:11px">{{ (s.date or '')[:10] }}</td>
