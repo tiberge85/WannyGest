@@ -27,7 +27,9 @@
 <div class="card"><div class="card-body">
 {% if payslips %}<div style="margin-bottom:8px;display:flex;justify-content:flex-end"><input type="text" id="searchInput" placeholder="🔍 Rechercher..." onkeyup="filterTable('searchInput','dataTable')" style="padding:7px 12px;border:1.5px solid #ddd;border-radius:8px;font-size:12px;width:220px"></div><div class="table-wrap"><table id="dataTable">
 <thead><tr><th>Période</th><th>Employé</th><th>Mat.</th><th style="text-align:right">Brut</th><th style="text-align:right">Retenues</th><th style="text-align:right">Net</th><th>Statut</th><th>Actions</th></tr></thead>
-<tbody>{% for p in payslips %}<tr>
+<tbody>{% set nspp = namespace(mois='__') %}{% for p in payslips %}
+{% if p.period != nspp.mois %}{% set nspp.mois = p.period %}<tr class="month-head"><td colspan="8" style="background:#eef6f4;padding:6px 10px;font-weight:700;color:#1A7A6D;border-top:2px solid #1A7A6D">📅 {{ p.period | mois_fr }}</td></tr>{% endif %}
+<tr>
 <td>{{ p.period }}</td><td><strong>{{ p.first_name }} {{ p.last_name }}</strong></td><td style="font-size:11px">{{ p.matricule or '-' }}</td>
 <td style="text-align:right;color:#2e7d32">{{ '{:,.0f}'.format(p.base_salary + p.bonus + p.overtime_amount) }}</td>
 <td style="text-align:right;color:#c53030">{{ '{:,.0f}'.format(p.deductions + p.insurance_amount + p.tax_amount) }}</td>
