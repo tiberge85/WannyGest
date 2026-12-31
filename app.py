@@ -14518,6 +14518,135 @@ def rh_personnel_file_delete(fid):
     conn.close()
     return redirect(f'/rh/personnel/edit/{eid}' if eid else '/rh/personnel')
 
+
+# ===================== DOTATIONS DU PERSONNEL (v292) =====================
+# Registre du matériel, des accès, e-mails et outils mis à disposition par RAMYA.
+DOTATION_CATEGORIES = [
+    ('informatique', '💻 Matériel informatique'),
+    ('acces', '🔑 Accès & comptes'),
+    ('outils', '🧰 Outils & équipement technique'),
+    ('vehicule', '🚗 Véhicule / moyens'),
+]
+_DOTATION_RH_ROLES = ('admin', 'dg', 'directeur', 'rh', 'directrice_rh')
+
+def _ensure_dotations(conn):
+    try:
+        conn.execute("""CREATE TABLE IF NOT EXISTS dotations_personnel (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            employee_id INTEGER, employee_name TEXT,
+            categorie TEXT, type_item TEXT, designation TEXT, identifiant TEXT,
+            etat TEXT, date_attribution TEXT,
+            statut TEXT DEFAULT 'attribue', date_restitution TEXT,
+            notes TEXT, created_by INTEGER, created_at TEXT DEFAULT (datetime('now'))
+        )""")
+        conn.commit()
+    except Exception as _e:
+        print("[v292 _ensure_dotations]", _e, flush=True)
+
+def _dotation_guard():
+    u = get_user_by_id(session['user_id']) if 'user_id' in session else None
+    if not u or (u.get('role') or '') not in _DOTATION_RH_ROLES:
+        return None
+    return u
+
+def _emp_display(e):
+    return ((e.get('first_name', '') or '') + ' ' + (e.get('last_name', '') or '')).strip() \
+        or (e.get('matricule') or ('#' + str(e.get('id', ''))))
+
+@app.route('/rh/dotations')
+@login_required
+def rh_dotations():
+    user = _dotation_guard()
+    if not user:
+        flash("Accès réservé à l'administration et aux RH.", "error"); return redirect('/dashboard')
+    conn = _gdb(); _ensure_dotations(conn)
+    f_emp = (request.args.get('emp', '') or '').strip()
+    f_cat = (request.args.get('cat', '') or '').strip()
+    f_stat = (request.args.get('stat', '') or '').strip()
+    q = "SELECT * FROM dotations_personnel WHERE 1=1"; p = []
+    if f_emp.isdigit(): q += " AND employee_id=?"; p.append(int(f_emp))
+    if f_cat: q += " AND categorie=?"; p.append(f_cat)
+    if f_stat: q += " AND statut=?"; p.append(f_stat)
+    q += " ORDER BY employee_name COLLATE NOCASE, categorie, id DESC"
+    rows = [dict(r) for r in conn.execute(q, p).fetchall()]
+    nb_total = conn.execute("SELECT COUNT(*) FROM dotations_personnel").fetchone()[0]
+    nb_attr = conn.execute("SELECT COUNT(*) FROM dotations_personnel WHERE statut='attribue'").fetchone()[0]
+    conn.close()
+    emps = [{'id': e['id'], 'name': _emp_display(e)} for e in get_all_employees(status=None)]
+    return render_template('rh_dotations.html', page='dotations', dotations=rows, employees=emps,
+        categories=DOTATION_CATEGORIES, cat_labels=dict(DOTATION_CATEGORIES),
+        f_emp=f_emp, f_cat=f_cat, f_stat=f_stat, nb_total=nb_total, nb_attr=nb_attr)
+
+@app.route('/rh/dotations/add', methods=['POST'])
+@login_required
+def rh_dotations_add():
+    user = _dotation_guard()
+    if not user:
+        flash("Accès refusé.", "error"); return redirect('/dashboard')
+    conn = _gdb(); _ensure_dotations(conn)
+    eid = (request.form.get('employee_id', '') or '').strip()
+    emp = get_employee_by_id(int(eid)) if eid.isdigit() else None
+    ename = _emp_display(emp) if emp else (request.form.get('employee_name', '') or '').strip()
+    conn.execute("""INSERT INTO dotations_personnel
+        (employee_id, employee_name, categorie, type_item, designation, identifiant, etat,
+         date_attribution, statut, notes, created_by, created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,datetime('now'))""",
+        (int(eid) if eid.isdigit() else None, ename,
+         (request.form.get('categorie', '') or '').strip(), (request.form.get('type_item', '') or '').strip(),
+         (request.form.get('designation', '') or '').strip(), (request.form.get('identifiant', '') or '').strip(),
+         (request.form.get('etat', '') or '').strip(), (request.form.get('date_attribution', '') or '').strip(),
+         'attribue', (request.form.get('notes', '') or '').strip(), user['id']))
+    conn.commit(); conn.close()
+    flash("✅ Dotation enregistrée.", "success")
+    return redirect('/rh/dotations' + (('?emp=' + eid) if eid.isdigit() else ''))
+
+@app.route('/rh/dotations/<int:did>/edit', methods=['POST'])
+@login_required
+def rh_dotations_edit(did):
+    user = _dotation_guard()
+    if not user:
+        flash("Accès refusé.", "error"); return redirect('/dashboard')
+    conn = _gdb(); _ensure_dotations(conn)
+    conn.execute("""UPDATE dotations_personnel SET categorie=?, type_item=?, designation=?,
+        identifiant=?, etat=?, date_attribution=?, notes=? WHERE id=?""",
+        ((request.form.get('categorie', '') or '').strip(), (request.form.get('type_item', '') or '').strip(),
+         (request.form.get('designation', '') or '').strip(), (request.form.get('identifiant', '') or '').strip(),
+         (request.form.get('etat', '') or '').strip(), (request.form.get('date_attribution', '') or '').strip(),
+         (request.form.get('notes', '') or '').strip(), did))
+    conn.commit(); conn.close()
+    flash("✅ Dotation mise à jour.", "success")
+    return redirect('/rh/dotations')
+
+@app.route('/rh/dotations/<int:did>/restituer')
+@login_required
+def rh_dotations_restituer(did):
+    user = _dotation_guard()
+    if not user:
+        flash("Accès refusé.", "error"); return redirect('/dashboard')
+    conn = _gdb(); _ensure_dotations(conn)
+    r = conn.execute("SELECT statut FROM dotations_personnel WHERE id=?", (did,)).fetchone()
+    if r and r['statut'] == 'restitue':
+        conn.execute("UPDATE dotations_personnel SET statut='attribue', date_restitution=NULL WHERE id=?", (did,))
+        flash("Dotation remise en « attribué ».", "success")
+    else:
+        conn.execute("UPDATE dotations_personnel SET statut='restitue', date_restitution=date('now') WHERE id=?", (did,))
+        flash("Dotation marquée « restituée ».", "success")
+    conn.commit(); conn.close()
+    return redirect('/rh/dotations')
+
+@app.route('/rh/dotations/<int:did>/delete')
+@login_required
+def rh_dotations_delete(did):
+    user = _dotation_guard()
+    if not user:
+        flash("Accès refusé.", "error"); return redirect('/dashboard')
+    conn = _gdb(); _ensure_dotations(conn)
+    conn.execute("DELETE FROM dotations_personnel WHERE id=?", (did,))
+    conn.commit(); conn.close()
+    flash("Dotation supprimée.", "success")
+    return redirect('/rh/dotations')
+
+
 @app.route('/rh/conges')
 @permission_required('fichiers')
 def rh_conges():

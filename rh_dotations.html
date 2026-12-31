@@ -1,0 +1,148 @@
+{% extends "base.html" %}{% block title %}WannyGest - Dotations du personnel{% endblock %}{% block content %}
+<div class="page-header"><h1>🎒 Dotations du personnel</h1>
+<div style="font-size:12px;color:#666">{{ nb_attr }} en cours · {{ nb_total }} au total</div></div>
+
+<div class="card" style="margin-bottom:14px"><div class="card-body">
+<details {% if not dotations %}open{% endif %}>
+    <summary style="cursor:pointer;font-weight:700;color:#1A7A6D;font-size:14px">➕ Enregistrer une dotation</summary>
+    <form method="post" action="/rh/dotations/add" style="margin-top:12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;align-items:end">
+        <div><label style="font-size:11px;font-weight:600">Employé *</label>
+            <select name="employee_id" required style="width:100%;padding:8px;border:1px solid #ddd;border-radius:7px">
+                <option value="">— choisir —</option>
+                {% for e in employees %}<option value="{{ e.id }}">{{ e.name }}</option>{% endfor %}
+            </select></div>
+        <div><label style="font-size:11px;font-weight:600">Catégorie *</label>
+            <select name="categorie" required style="width:100%;padding:8px;border:1px solid #ddd;border-radius:7px">
+                {% for k,l in categories %}<option value="{{ k }}">{{ l }}</option>{% endfor %}
+            </select></div>
+        <div><label style="font-size:11px;font-weight:600">Type / intitulé *</label>
+            <input type="text" name="type_item" required list="typeList" placeholder="Ex: Ordinateur portable" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:7px"></div>
+        <div><label style="font-size:11px;font-weight:600">Désignation / modèle</label>
+            <input type="text" name="designation" placeholder="Ex: Dell Latitude 5420 / prenom@ramyaci.tech" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:7px"></div>
+        <div><label style="font-size:11px;font-weight:600">N° série / IMEI / badge / e-mail</label>
+            <input type="text" name="identifiant" placeholder="Identifiant unique" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:7px"></div>
+        <div><label style="font-size:11px;font-weight:600">État</label>
+            <select name="etat" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:7px">
+                <option value="Neuf">Neuf</option><option value="Bon" selected>Bon</option><option value="Usagé">Usagé</option></select></div>
+        <div><label style="font-size:11px;font-weight:600">Date d'attribution</label>
+            <input type="date" name="date_attribution" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:7px"></div>
+        <div style="grid-column:1/-1"><label style="font-size:11px;font-weight:600">Notes</label>
+            <input type="text" name="notes" placeholder="Observation (accessoires, conditions…)" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:7px"></div>
+        <div><button type="submit" class="btn btn-orange" style="width:100%">💾 Enregistrer</button></div>
+    </form>
+    <datalist id="typeList">
+        <option>Ordinateur portable</option><option>Ordinateur de bureau</option><option>Téléphone</option>
+        <option>Carte SIM</option><option>Imprimante</option><option>Disque dur externe</option><option>Écran</option>
+        <option>E-mail professionnel</option><option>Badge d'accès</option><option>Clé</option><option>Compte / Logiciel</option><option>Accès VPN</option>
+        <option>Mallette d'outils</option><option>Perceuse</option><option>Échelle</option><option>EPI (équipement de protection)</option>
+        <option>Véhicule</option><option>Moto</option><option>Carte carburant</option>
+    </datalist>
+</details>
+</div></div>
+
+<!-- Filtres -->
+<form method="get" action="/rh/dotations" class="card" style="margin-bottom:14px"><div class="card-body" style="display:flex;gap:10px;flex-wrap:wrap;align-items:end">
+    <div><label style="font-size:11px;font-weight:600">Employé</label><br>
+        <select name="emp" style="padding:7px;border:1px solid #ddd;border-radius:7px">
+            <option value="">Tous</option>
+            {% for e in employees %}<option value="{{ e.id }}" {% if f_emp==e.id|string %}selected{% endif %}>{{ e.name }}</option>{% endfor %}
+        </select></div>
+    <div><label style="font-size:11px;font-weight:600">Catégorie</label><br>
+        <select name="cat" style="padding:7px;border:1px solid #ddd;border-radius:7px">
+            <option value="">Toutes</option>
+            {% for k,l in categories %}<option value="{{ k }}" {% if f_cat==k %}selected{% endif %}>{{ l }}</option>{% endfor %}
+        </select></div>
+    <div><label style="font-size:11px;font-weight:600">Statut</label><br>
+        <select name="stat" style="padding:7px;border:1px solid #ddd;border-radius:7px">
+            <option value="">Tous</option>
+            <option value="attribue" {% if f_stat=='attribue' %}selected{% endif %}>Attribué</option>
+            <option value="restitue" {% if f_stat=='restitue' %}selected{% endif %}>Restitué</option>
+        </select></div>
+    <button type="submit" class="btn btn-outline btn-sm">🔎 Filtrer</button>
+    <a href="/rh/dotations" class="btn btn-outline btn-sm">↺ Réinitialiser</a>
+</div></form>
+
+<div class="card"><div class="card-body" style="overflow-x:auto">
+{% if dotations %}
+<table style="width:100%;border-collapse:collapse;font-size:12.5px">
+<thead><tr style="background:#1A7A6D;color:#fff">
+    <th style="padding:8px;text-align:left">Catégorie</th><th style="padding:8px;text-align:left">Type</th>
+    <th style="padding:8px;text-align:left">Désignation</th><th style="padding:8px;text-align:left">N° / e-mail / badge</th>
+    <th style="padding:8px;text-align:center">État</th><th style="padding:8px;text-align:center">Attribué le</th>
+    <th style="padding:8px;text-align:center">Statut</th><th style="padding:8px;text-align:center">Actions</th>
+</tr></thead>
+<tbody>
+{% set nsd = namespace(emp='__') %}
+{% for d in dotations %}
+{% if d.employee_name != nsd.emp %}{% set nsd.emp = d.employee_name %}
+<tr><td colspan="8" style="background:#eef6f4;padding:7px 10px;font-weight:700;color:#1A7A6D;border-top:2px solid #1A7A6D">👤 {{ d.employee_name or 'Sans nom' }}</td></tr>
+{% endif %}
+<tr style="border-bottom:1px solid #eee;{% if d.statut=='restitue' %}opacity:.6{% endif %}">
+    <td style="padding:7px">{{ cat_labels.get(d.categorie, d.categorie or '-') }}</td>
+    <td style="padding:7px;font-weight:600">{{ d.type_item or '-' }}</td>
+    <td style="padding:7px">{{ d.designation or '-' }}</td>
+    <td style="padding:7px;color:#555">{{ d.identifiant or '-' }}</td>
+    <td style="padding:7px;text-align:center">{{ d.etat or '-' }}</td>
+    <td style="padding:7px;text-align:center">{{ d.date_attribution or '-' }}</td>
+    <td style="padding:7px;text-align:center">
+        {% if d.statut=='restitue' %}<span style="background:#eee;color:#666;padding:2px 7px;border-radius:9px;font-size:10px">Restitué{% if d.date_restitution %}<br>{{ d.date_restitution }}{% endif %}</span>
+        {% else %}<span style="background:#e8f5e9;color:#2e7d32;padding:2px 7px;border-radius:9px;font-size:10px;font-weight:700">Attribué</span>{% endif %}
+    </td>
+    <td style="padding:7px;text-align:center;white-space:nowrap">
+        <button type="button" class="btn btn-sm btn-outline" title="Modifier"
+            onclick='editDot({{ d.id }}, {{ (d.categorie or "")|tojson }}, {{ (d.type_item or "")|tojson }}, {{ (d.designation or "")|tojson }}, {{ (d.identifiant or "")|tojson }}, {{ (d.etat or "")|tojson }}, {{ (d.date_attribution or "")|tojson }}, {{ (d.notes or "")|tojson }})'>✏️</button>
+        <a href="/rh/dotations/{{ d.id }}/restituer" class="btn btn-sm" style="background:#fff3e0;color:#e8672a" title="Basculer attribué/restitué">↩️</a>
+        <a href="/rh/dotations/{{ d.id }}/delete" class="btn btn-sm" style="color:#c53030" onclick="return confirm('Supprimer cette dotation ?')" title="Supprimer">🗑️</a>
+    </td>
+</tr>
+{% endfor %}
+</tbody></table>
+{% else %}
+<p style="text-align:center;color:#999;padding:30px">Aucune dotation enregistrée. Utilisez le formulaire « ➕ Enregistrer une dotation » ci-dessus.</p>
+{% endif %}
+</div></div>
+
+<!-- Modal édition -->
+<div id="editDotModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:1000;align-items:center;justify-content:center">
+  <div style="background:#fff;border-radius:12px;max-width:560px;width:94%;padding:20px;max-height:92vh;overflow:auto">
+    <h3 style="margin:0 0 12px;color:#1A7A6D">✏️ Modifier la dotation</h3>
+    <form method="post" id="editDotForm">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+            <div><label style="font-size:11px;font-weight:600">Catégorie</label>
+                <select name="categorie" id="ed_cat" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:7px">
+                    {% for k,l in categories %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select></div>
+            <div><label style="font-size:11px;font-weight:600">Type / intitulé</label>
+                <input type="text" name="type_item" id="ed_type" list="typeList" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:7px"></div>
+            <div style="grid-column:1/-1"><label style="font-size:11px;font-weight:600">Désignation / modèle</label>
+                <input type="text" name="designation" id="ed_des" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:7px"></div>
+            <div style="grid-column:1/-1"><label style="font-size:11px;font-weight:600">N° série / e-mail / badge</label>
+                <input type="text" name="identifiant" id="ed_id" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:7px"></div>
+            <div><label style="font-size:11px;font-weight:600">État</label>
+                <select name="etat" id="ed_etat" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:7px">
+                    <option value="Neuf">Neuf</option><option value="Bon">Bon</option><option value="Usagé">Usagé</option></select></div>
+            <div><label style="font-size:11px;font-weight:600">Date d'attribution</label>
+                <input type="date" name="date_attribution" id="ed_date" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:7px"></div>
+            <div style="grid-column:1/-1"><label style="font-size:11px;font-weight:600">Notes</label>
+                <input type="text" name="notes" id="ed_notes" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:7px"></div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:14px;justify-content:flex-end">
+            <button type="button" class="btn btn-outline" onclick="document.getElementById('editDotModal').style.display='none'">Annuler</button>
+            <button type="submit" class="btn btn-orange">💾 Enregistrer</button>
+        </div>
+    </form>
+  </div>
+</div>
+<script>
+function editDot(id,cat,type,des,ident,etat,date,notes){
+    var f=document.getElementById('editDotForm'); f.action='/rh/dotations/'+id+'/edit';
+    document.getElementById('ed_cat').value=cat||'';
+    document.getElementById('ed_type').value=type||'';
+    document.getElementById('ed_des').value=des||'';
+    document.getElementById('ed_id').value=ident||'';
+    document.getElementById('ed_etat').value=etat||'Bon';
+    document.getElementById('ed_date').value=date||'';
+    document.getElementById('ed_notes').value=notes||'';
+    document.getElementById('editDotModal').style.display='flex';
+}
+</script>
+{% endblock %}
