@@ -491,6 +491,9 @@
                     <a href="/permissions" class="{% if page == 'permissions' %}active{% endif %}">🙋 Suivi des permissions</a>
                     <a href="/rh/calendrier" class="{% if page == 'rh_calendrier' %}active{% endif %}">📅 Calendrier</a>
                     <a href="/rh/paie" class="{% if page == 'paie' %}active{% endif %}">Paie</a>
+                    {% if user_role in ('admin','dg','directeur','rh','directrice_rh','comptable','comptabilite') %}
+                    <a href="/rh/paie-multi" class="{% if page == 'paie_multi' %}active{% endif %}">🏢 Paie multi-agences</a>
+                    {% endif %}
                     {% if 'rh_budget_view' in permissions or 'admin' in permissions %}
                     <a href="/rh/budget" class="{% if page == 'rh_budget' %}active{% endif %}">💰 Budget prévisionnel</a>
                     {% endif %}
